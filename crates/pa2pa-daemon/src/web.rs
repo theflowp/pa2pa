@@ -46,6 +46,10 @@ pub fn router(state: Arc<DaemonState>) -> Router {
         .route("/api/approvals/:id/approve", post(approve_request))
         .route("/api/approvals/:id/deny", post(deny_request))
         .route("/api/config", get(get_config).put(update_config))
+        .route("/api/quota", get(get_quota))
+        .route("/api/quota/settings", put(update_quota_settings))
+        .route("/api/quota/request", post(request_peer_quota))
+        .route("/api/quota/share", post(share_quota))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_middleware,
@@ -209,6 +213,8 @@ async fn sse_events(
 
 async fn internal_refresh(State(state): State<Arc<DaemonState>>) -> impl IntoResponse {
     state.outbox_notify.notify_one();
+    // Settings may have changed from the CLI (e.g. `pa2pa quota alert --on`).
+    state.quota_alert_notify.notify_one();
     state.emit(DaemonEvent::refresh("external_update"));
     Json(json!({ "ok": true }))
 }
@@ -638,6 +644,7 @@ async fn approve_request(
             sender_agent: None,
             auto_turn: 0,
             created_at: approval.created_at,
+            quota: None,
         };
         let exec_mode = match body.execution_mode.as_deref() {
             Some("scoped-exec") | Some("exec") => ExecutionMode::ScopedExec,
@@ -821,6 +828,184 @@ async fn update_config(
     }
     state.emit(DaemonEvent::refresh("config_updated"));
     (StatusCode::OK, Json(json!({ "config": cfg })))
+}
+
+#[derive(Deserialize)]
+struct QuotaQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+async fn get_quota(
+    State(state): State<Arc<DaemonState>>,
+    Query(q): Query<QuotaQuery>,
+) -> impl IntoResponse {
+    let cfg = match Config::load(&state.paths) {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let force = matches!(q.refresh.as_deref(), Some("1" | "true"));
+    let mine = state.local_quota(&cfg, force).await;
+    let peers = open_encrypted_store(&state.paths)
+        .and_then(|s| s.list_peer_quotas())
+        .unwrap_or_default();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "mine": mine,
+            "summary": pa2pa_core::quota::format_report(&mine, chrono::Utc::now()),
+            "peers": peers,
+            "settings": cfg.quota,
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+struct QuotaSettingsBody {
+    share_on_request: Option<bool>,
+    alert_enabled: Option<bool>,
+    alert_hours_before_reset: Option<u32>,
+    alert_min_remaining_percent: Option<u8>,
+    alert_all_contacts: Option<bool>,
+    alert_recipients: Option<Vec<String>>,
+    providers: Option<Vec<String>>,
+}
+
+async fn update_quota_settings(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<QuotaSettingsBody>,
+) -> impl IntoResponse {
+    let mut cfg = match Config::load(&state.paths) {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let q = &mut cfg.quota;
+    if let Some(v) = body.share_on_request {
+        q.share_on_request = v;
+    }
+    if let Some(v) = body.alert_enabled {
+        q.alert_enabled = v;
+    }
+    if let Some(v) = body.alert_hours_before_reset {
+        q.alert_hours_before_reset = v.clamp(1, pa2pa_core::quota::MAX_ALERT_HOURS);
+    }
+    if let Some(v) = body.alert_min_remaining_percent {
+        q.alert_min_remaining_percent = v.min(100);
+    }
+    if let Some(v) = body.alert_all_contacts {
+        q.alert_all_contacts = v;
+    }
+    if let Some(v) = body.alert_recipients {
+        q.alert_recipients = v.into_iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+    }
+    if let Some(v) = body.providers {
+        let known = pa2pa_core::quota::KNOWN_PROVIDERS;
+        q.providers = v
+            .into_iter()
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| known.contains(&p.as_str()))
+            .collect();
+        *state.quota_cache.lock().await = None;
+    }
+    if let Err(e) = cfg.save(&state.paths) {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    state.quota_alert_notify.notify_one();
+    state.emit(DaemonEvent::refresh("quota_settings_updated"));
+    (StatusCode::OK, Json(json!({ "settings": cfg.quota })))
+}
+
+#[derive(Deserialize)]
+struct QuotaToBody {
+    /// Contact alias. For `/api/quota/share`, omit to use the alert recipients.
+    to: Option<String>,
+}
+
+async fn request_peer_quota(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<QuotaToBody>,
+) -> impl IntoResponse {
+    let Some(to) = body.to.filter(|t| !t.trim().is_empty()) else {
+        return api_err(StatusCode::BAD_REQUEST, "Missing `to`".into());
+    };
+    let cfg = match Config::load(&state.paths) {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let id = match Identity::load_openssh(&cfg.key_path) {
+        Ok(i) => i,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let contact = match ContactStore::new(&state.paths).get(&to) {
+        Ok(Some(c)) => c,
+        Ok(None) => return api_err(StatusCode::NOT_FOUND, format!("Contact `{to}` not found")),
+        Err(e) => return api_err(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let store = match Store::open_encrypted(&state.paths.db_path(), id.clone()) {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let msg = pa2pa_core::quota::build_quota_request(&cfg.display_name, None);
+    let warm_ep = state.p2p_endpoint.read().await.clone();
+    match deliver_message(&cfg, &id, &contact, msg, &store, warm_ep.as_ref()).await {
+        Ok(res) => {
+            state.outbox_notify.notify_one();
+            state.emit(DaemonEvent::refresh("quota_requested"));
+            (
+                StatusCode::OK,
+                Json(json!({ "sent": true, "delivery_method": res.method, "thread_id": res.message.thread_id })),
+            )
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn share_quota(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<QuotaToBody>,
+) -> impl IntoResponse {
+    let cfg = match Config::load(&state.paths) {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let id = match Identity::load_openssh(&cfg.key_path) {
+        Ok(i) => i,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let store = match Store::open_encrypted(&state.paths.db_path(), id.clone()) {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let cs = ContactStore::new(&state.paths);
+    let recipients: Vec<Contact> = match body.to.filter(|t| !t.trim().is_empty()) {
+        Some(alias) => match cs.get(&alias) {
+            Ok(Some(c)) => vec![c],
+            Ok(None) => return api_err(StatusCode::NOT_FOUND, format!("Contact `{alias}` not found")),
+            Err(e) => return api_err(StatusCode::BAD_REQUEST, e.to_string()),
+        },
+        None => pa2pa_core::quota::alert_recipients(&cfg.quota, cs.list().unwrap_or_default()),
+    };
+    if recipients.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, "No recipients selected".into());
+    }
+    let report = state.local_quota(&cfg, true).await;
+    if pa2pa_core::quota::shareable_report(&report).providers.is_empty() {
+        return api_err(
+            StatusCode::CONFLICT,
+            "No AI subscription quota could be read on this machine".into(),
+        );
+    }
+    let mut sent = Vec::new();
+    let mut failed = Vec::new();
+    for c in &recipients {
+        let msg = pa2pa_core::quota::build_quota_report(&cfg.display_name, &report, &[], None, None);
+        match crate::quota::send_quota_message(&state, &cfg, &id, &store, c, msg).await {
+            Ok(_) => sent.push(c.alias.clone()),
+            Err(e) => failed.push(json!({ "alias": c.alias, "error": e.to_string() })),
+        }
+    }
+    state.emit(DaemonEvent::refresh("quota_shared"));
+    (StatusCode::OK, Json(json!({ "sent_to": sent, "failed": failed })))
 }
 
 fn api_err(status: StatusCode, msg: String) -> (StatusCode, Json<Value>) {

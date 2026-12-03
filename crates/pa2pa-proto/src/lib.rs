@@ -19,34 +19,26 @@ pub enum ProtoError {
     InvalidJson(#[from] serde_json::Error),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageKind {
+    #[default]
     Chat,
     ApprovalNotice,
     Rejection,
 }
 
-impl Default for MessageKind {
-    fn default() -> Self {
-        Self::Chat
-    }
-}
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentKind {
+    #[default]
     File,
     Code,
     Diff,
     Log,
 }
 
-impl Default for AttachmentKind {
-    fn default() -> Self {
-        Self::File
-    }
-}
 
 /// Encrypted attachment (code snippet, git diff, log excerpt, or small file).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +91,25 @@ pub struct AgentMessage {
     #[serde(default)]
     pub auto_turn: u32,
     pub created_at: DateTime<Utc>,
+    /// Structured AI subscription quota signal (request or report). Older peers ignore this
+    /// field and simply see `body` as a regular chat message.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_quota"
+    )]
+    pub quota: Option<QuotaSignal>,
+}
+
+/// A malformed or future `quota` payload must never make the whole message undecodable:
+/// it degrades to [`QuotaSignal::Unknown`].
+fn lenient_quota<'de, D>(d: D) -> Result<Option<QuotaSignal>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value(v).unwrap_or(QuotaSignal::Unknown)))
 }
 
 impl AgentMessage {
@@ -125,12 +136,84 @@ impl AgentMessage {
             sender_agent,
             auto_turn,
             created_at: Utc::now(),
+            quota: None,
         }
+    }
+
+    pub fn with_quota(mut self, signal: QuotaSignal) -> Self {
+        self.quota = Some(signal);
+        self
     }
 
     pub fn with_attachments(mut self, attachments: Vec<Attachment>) -> Self {
         self.attachments = attachments;
         self
+    }
+}
+
+/// Structured quota signal carried inside an [`AgentMessage`].
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QuotaSignal {
+    /// "How much AI subscription quota do you have left, and when does it reset?"
+    Request,
+    /// Snapshot of the sender's AI subscription quotas.
+    Report {
+        report: QuotaReport,
+        /// True when sent automatically because quota is about to reset unused.
+        #[serde(default)]
+        alert: bool,
+    },
+    /// The peer does not share its quota (sharing turned off).
+    Declined,
+    /// Forward compatibility: signals introduced by newer versions are ignored.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Quota snapshot across the AI coding subscriptions detected on one machine.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct QuotaReport {
+    pub generated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub providers: Vec<ProviderQuota>,
+}
+
+/// Quota state of one provider (`claude`, `codex`, `antigravity`, ...).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProviderQuota {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub windows: Vec<QuotaWindow>,
+    /// When the underlying data was observed (may be older than `generated_at`, e.g. Codex
+    /// rate limits are read from the last local session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Where the numbers came from: `t3` (T3 Code's usage cache), `claude-oauth`,
+    /// `codex-session` or `antigravity-local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// One rate-limit window (e.g. "5-hour session", "Weekly (all models)").
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct QuotaWindow {
+    pub label: String,
+    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<DateTime<Utc>>,
+    /// Window length in minutes when known (300 = 5 hours, 10080 = 1 week).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<u64>,
+}
+
+impl QuotaWindow {
+    pub fn remaining_percent(&self) -> f64 {
+        (100.0 - self.used_percent).clamp(0.0, 100.0)
     }
 }
 
@@ -257,6 +340,47 @@ pub enum P2pFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_signal_roundtrip_and_backward_compat() {
+        let msg = AgentMessage::new_chat("flo", None, "quota?", None, None, None, 0)
+            .with_quota(QuotaSignal::Request);
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains("\"quota\":{\"type\":\"request\"}"));
+        let back: AgentMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.quota, Some(QuotaSignal::Request));
+
+        // Messages from older peers have no `quota` field.
+        let plain = AgentMessage::new_chat("flo", None, "hi", None, None, None, 0);
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert!(!plain_json.contains("quota"));
+
+        // Unknown future signal types do not break decoding.
+        let future = json.replace("\"request\"", "\"something_new\"");
+        let parsed: AgentMessage = serde_json::from_str(&future).unwrap();
+        assert_eq!(parsed.quota, Some(QuotaSignal::Unknown));
+
+        // Neither does a malformed known signal: the chat message itself still decodes.
+        for bad in [
+            "{\"type\":\"report\"}",
+            "{\"type\":\"report\",\"report\":{\"generated_at\":\"x\"}}",
+            "{\"type\":\"report\",\"report\":{\"generated_at\":\"2026-01-01T00:00:00Z\",\"providers\":[{\"provider\":\"claude\",\"windows\":[{\"label\":\"w\",\"used_percent\":\"50\"}]}]}}",
+            "42",
+        ] {
+            let msg_json = json.replace("{\"type\":\"request\"}", bad);
+            let parsed: AgentMessage = serde_json::from_str(&msg_json).unwrap();
+            assert_eq!(parsed.quota, Some(QuotaSignal::Unknown), "{bad}");
+            assert_eq!(parsed.body, "quota?");
+        }
+        let null_quota = json.replace("{\"type\":\"request\"}", "null");
+        assert_eq!(serde_json::from_str::<AgentMessage>(&null_quota).unwrap().quota, None);
+
+        let declined = AgentMessage::new_chat("flo", None, "no", None, None, None, 0)
+            .with_quota(QuotaSignal::Declined);
+        let back: AgentMessage =
+            serde_json::from_str(&serde_json::to_string(&declined).unwrap()).unwrap();
+        assert_eq!(back.quota, Some(QuotaSignal::Declined));
+    }
 
     #[test]
     fn invite_roundtrip() {

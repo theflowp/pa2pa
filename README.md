@@ -152,7 +152,18 @@ Benjamin is a trusted colleague on my team.
 ### Desktop UX: Menu Bar / System Tray + Floating Pill + Web Dashboard
 - **Top Menu Bar (macOS) / System Tray (Windows & Linux)** icon with live status dot (emerald = online, amber = approval needed, red = offline), peer count, and quick actions.
 - **Floating Translucent Pill (`pa2pa-pill`)**: Always-on-top across all workspaces, draggable, toggled anytime with **`⌘⇧P`** (macOS) / **`Ctrl+Shift+P`** (Windows/Linux), auto-pops when an approval arrives so you can **Run Agent**, **Send Reply**, or **Deny** in 1 click.
-- **Local Web Dashboard (`http://127.0.0.1:4789`)**: Real-time SSE UI for approvals, encrypted threads & attachments, live peer online/thinking status, SSH contacts/prompts, and runner switching.
+- **Local Web Dashboard (`http://127.0.0.1:4789`)**: Real-time SSE UI for approvals, encrypted threads & attachments, live peer online/thinking status, SSH contacts/prompts, runner switching, and AI quota.
+
+### AI Subscription Quota Sharing (Claude Code, Codex, Antigravity)
+- **See what is left and when it resets**: `pa2pa quota` reads your quota locally. If **T3 Code** is running, its usage cache (`~/.t3/caches`, refreshed every few minutes) is used first for Claude Code and Codex. Otherwise pa2pa reads each tool directly: Claude Code via the login it already stores (the same data as `/usage`), Codex from the rate limits recorded in your latest `~/.codex/sessions` file, and Antigravity from its running local language server.
+- **Teammates can ask**: `pa2pa quota ask benjamin` (or the **Ask** button in the dashboard's **AI Quota** tab, or the `pa2pa_ask_quota` MCP tool). If you trust them as `auto-read` / `auto-exec`, your daemon answers on its own with your quota and reset times — no agent run, at most once every 5 minutes per contact. Requests from `ask` contacts wait in your inbox until you share (`pa2pa quota share benjamin`). Turn automatic answers off with `pa2pa quota alert --share-on-request false`.
+- **Spare-quota alert (opt-in)**: when a long window (e.g. weekly) resets within **24 h** with at least **30 %** left, the daemon tells your contacts once per reset so they can use your agent. Both thresholds are configurable (horizon up to 72 h), alerts never use quota data older than 6 hours, and recipients are all non-muted contacts by default or a selected list:
+  ```bash
+  pa2pa quota alert --on --hours 24 --min-remaining 30          # all contacts
+  pa2pa quota alert --on --to benjamin,sarah                     # only these contacts
+  ```
+  Short windows (Claude/Codex 5-hour sessions) never trigger an alert: they always reset within the horizon.
+- Stored in `config.toml` under `[quota]`; peers on older pa2pa versions receive quota messages as plain chat.
 
 ---
 
@@ -171,6 +182,12 @@ pa2pa reply <thread_id> "Looks great!"
 pa2pa approvals
 pa2pa approve <id> --run-agent
 pa2pa deny <id> --notify --note "Not right now"
+
+# AI subscription quota: show yours + teammates', share now, ask someone, configure the spare-quota alert
+pa2pa quota
+pa2pa quota share                # to the alert recipients (or: pa2pa quota share benjamin)
+pa2pa quota ask benjamin
+pa2pa quota alert --on --hours 24 --min-remaining 30 --to benjamin,sarah
 
 # Rotate a contact's SSH key
 pa2pa contact rotate-key benjamin --github benjamin

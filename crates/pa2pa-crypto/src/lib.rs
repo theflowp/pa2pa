@@ -412,6 +412,7 @@ fn build_aad(
     .into_bytes()
 }
 
+#[allow(clippy::too_many_arguments)] // one argument per signed envelope field
 fn build_signature_transcript(
     version: u8,
     message_id: &str,

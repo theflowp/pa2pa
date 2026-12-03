@@ -65,9 +65,10 @@ impl Pa2paPaths {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunnerKind {
+    #[default]
     Claude,
     Codex,
     Hermes,
@@ -79,11 +80,6 @@ pub enum RunnerKind {
     None,
 }
 
-impl Default for RunnerKind {
-    fn default() -> Self {
-        Self::Claude
-    }
-}
 
 impl RunnerKind {
     pub fn as_str(&self) -> &'static str {
@@ -199,10 +195,63 @@ impl Default for DaemonConfig {
     }
 }
 
+fn default_alert_hours() -> u32 {
+    24
+}
+
+fn default_alert_min_remaining() -> u8 {
+    30
+}
+
+fn default_quota_providers() -> Vec<String> {
+    vec!["claude".into(), "codex".into(), "antigravity".into()]
+}
+
+/// AI subscription quota sharing (`[quota]` in config.toml).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuotaConfig {
+    /// Automatically answer quota requests from `auto-read` / `auto-exec` contacts with your
+    /// current quota and reset times (`ask` contacts' requests always wait for you).
+    #[serde(default = "default_true")]
+    pub share_on_request: bool,
+    /// Broadcast a notice when a quota window is about to reset with a lot left unused.
+    #[serde(default)]
+    pub alert_enabled: bool,
+    /// Alert when the reset is at most this many hours away (1–72).
+    #[serde(default = "default_alert_hours")]
+    pub alert_hours_before_reset: u32,
+    /// ...and at least this percentage of the quota is still unused.
+    #[serde(default = "default_alert_min_remaining")]
+    pub alert_min_remaining_percent: u8,
+    /// Send alerts to every non-muted contact (true) or only to `alert_recipients` (false).
+    #[serde(default = "default_true")]
+    pub alert_all_contacts: bool,
+    #[serde(default)]
+    pub alert_recipients: Vec<String>,
+    /// Providers to read quota from: claude, codex, antigravity.
+    #[serde(default = "default_quota_providers")]
+    pub providers: Vec<String>,
+}
+
+impl Default for QuotaConfig {
+    fn default() -> Self {
+        Self {
+            share_on_request: true,
+            alert_enabled: false,
+            alert_hours_before_reset: default_alert_hours(),
+            alert_min_remaining_percent: default_alert_min_remaining(),
+            alert_all_contacts: true,
+            alert_recipients: Vec::new(),
+            providers: default_quota_providers(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum TransportMode {
     /// Direct P2P QUIC first (zero server needed), optional mailbox relay fallback, plus local outbox retry.
+    #[default]
     Hybrid,
     /// Direct P2P QUIC + local outbox retry only (never touches a mailbox relay).
     P2pOnly,
@@ -210,11 +259,6 @@ pub enum TransportMode {
     RelayOnly,
 }
 
-impl Default for TransportMode {
-    fn default() -> Self {
-        Self::Hybrid
-    }
-}
 
 impl TransportMode {
     pub fn as_str(&self) -> &'static str {
@@ -265,6 +309,8 @@ pub struct Config {
     pub key_path: PathBuf,
     #[serde(default)]
     pub daemon: DaemonConfig,
+    #[serde(default)]
+    pub quota: QuotaConfig,
 }
 
 impl Config {

@@ -1,4 +1,5 @@
 pub mod notify;
+pub mod quota;
 pub mod runners;
 pub mod web;
 
@@ -25,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc, Notify, RwLock, Semaphore};
+use tokio::sync::{broadcast, mpsc, Mutex, Notify, RwLock, Semaphore};
 use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -77,6 +78,11 @@ pub struct DaemonState {
     pub events_tx: broadcast::Sender<DaemonEvent>,
     pub allowlist_notify: Notify,
     pub outbox_notify: Notify,
+    /// Wakes the quota alert loop early (e.g. after alert settings change).
+    pub quota_alert_notify: Notify,
+    pub quota_cache: Mutex<Option<(std::time::Instant, pa2pa_proto::QuotaReport)>>,
+    /// Per-contact rate limits for automatic quota answers and notifications.
+    pub quota_rate_limits: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl DaemonState {
@@ -96,6 +102,9 @@ impl DaemonState {
             events_tx,
             allowlist_notify: Notify::new(),
             outbox_notify: Notify::new(),
+            quota_alert_notify: Notify::new(),
+            quota_cache: Mutex::new(None),
+            quota_rate_limits: Mutex::new(HashMap::new()),
         })
     }
 
@@ -213,6 +222,12 @@ pub async fn run_daemon(paths: Pa2paPaths, ui_bind_override: Option<String>) -> 
     let outbox_state = state.clone();
     tokio::spawn(async move {
         outbox_worker_loop(outbox_state).await;
+    });
+
+    // 4. AI quota alerts ("spare quota before reset" broadcasts, opt-in via [quota] config)
+    let quota_state = state.clone();
+    tokio::spawn(async move {
+        quota::quota_alert_loop(quota_state).await;
     });
 
     let app = web::router(state.clone());
@@ -589,11 +604,21 @@ async fn connect_and_run_once(state: Arc<DaemonState>) -> Result<()> {
                                 let msg_id = envelope.message_id.clone();
                                 let store = Store::open_encrypted(&state.paths.db_path(), identity.clone())?;
                                 let contacts = ContactStore::new(&state.paths);
-                                if let Some((contact, msg)) = decrypt_and_store_inbound(&identity, &contacts, &store, &envelope)? {
-                                    let st = state.clone();
-                                    tokio::spawn(async move {
-                                        handle_inbound_message(st, contact, msg).await;
-                                    });
+                                match decrypt_and_store_inbound(&identity, &contacts, &store, &envelope) {
+                                    Ok(Some((contact, msg))) => {
+                                        let st = state.clone();
+                                        tokio::spawn(async move {
+                                            handle_inbound_message(st, contact, msg).await;
+                                        });
+                                    }
+                                    // Duplicate, rejected or permanently undecodable: ack so the relay drops it.
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        // Transient local error: keep the session and do not ack, so the
+                                        // relay redelivers it on the next connection.
+                                        tracing::warn!(message_id = %msg_id, error = %e, "Could not store relayed message; will retry");
+                                        continue;
+                                    }
                                 }
                                 let ack = serde_json::to_string(&ClientFrame::Ack { message_id: msg_id })?;
                                 ws.send(WsMessage::Text(ack)).await?;
@@ -654,6 +679,12 @@ async fn handle_inbound_message(
     let Ok(store) = Store::open_encrypted(&state.paths.db_path(), identity.clone()) else {
         return;
     };
+
+    // Quota requests/reports are answered by the daemon itself: no agent runner, no approval.
+    if msg.quota.is_some() {
+        quota::handle_quota_signal(state, cfg, identity, store, contact, msg).await;
+        return;
+    }
 
     let history = store
         .list_thread_messages(&msg.thread_id)

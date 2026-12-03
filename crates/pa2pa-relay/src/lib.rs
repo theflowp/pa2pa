@@ -241,11 +241,14 @@ impl RateLimiter {
     }
 }
 
+/// Live sessions of one identity: (session_id, bounded outbound_tx).
+type ClientSessions = Vec<(String, mpsc::Sender<ServerFrame>)>;
+
 struct RelayState {
     config: RelayConfig,
     store: RelayStore,
-    /// Map of fingerprint -> list of (session_id, bounded outbound_tx)
-    clients: RwLock<HashMap<String, Vec<(String, mpsc::Sender<ServerFrame>)>>>,
+    /// Map of fingerprint -> live sessions
+    clients: RwLock<HashMap<String, ClientSessions>>,
     rate_limiter: RateLimiter,
 }
 
