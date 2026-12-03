@@ -140,9 +140,9 @@ pub async fn run_agent_responder(
         cmd.stdin(Stdio::null());
     }
 
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("Failed to launch runner `{program}` — is it installed in PATH?"))?;
+    let mut child = cmd.spawn().with_context(|| {
+        format!("Failed to launch runner `{program}` — is it installed in PATH?")
+    })?;
 
     if pipe_stdin {
         if let Some(mut stdin) = child.stdin.take() {
@@ -316,11 +316,9 @@ fn build_command(
             Ok(("opencode".into(), args, false))
         }
         RunnerKind::Custom => {
-            let custom = config
-                .daemon
-                .custom_runner
-                .as_ref()
-                .ok_or_else(|| anyhow!("`custom` runner selected but `[daemon.custom_runner]` is not configured"))?;
+            let custom = config.daemon.custom_runner.as_ref().ok_or_else(|| {
+                anyhow!("`custom` runner selected but `[daemon.custom_runner]` is not configured")
+            })?;
             let cwd_str = workdir
                 .as_ref()
                 .map(|p| p.display().to_string())

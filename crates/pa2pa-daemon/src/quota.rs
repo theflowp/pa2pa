@@ -89,7 +89,11 @@ pub async fn handle_quota_signal(
     contact: Contact,
     msg: AgentMessage,
 ) {
-    let who = contact.display_name.as_deref().unwrap_or(&contact.alias).to_string();
+    let who = contact
+        .display_name
+        .as_deref()
+        .unwrap_or(&contact.alias)
+        .to_string();
     match msg.quota.clone() {
         Some(QuotaSignal::Request) => match contact.trust {
             TrustLevel::Muted => {}
@@ -99,18 +103,26 @@ pub async fn handle_quota_signal(
                     contact.alias
                 )));
                 if cfg.daemon.notifications
-                    && state.quota_allow(format!("notify:{}", contact.alias), NOTIFY_INTERVAL).await
+                    && state
+                        .quota_allow(format!("notify:{}", contact.alias), NOTIFY_INTERVAL)
+                        .await
                 {
                     notify::send_desktop_notification(
                         "pa2pa — Quota request",
                         &format!("{who} asked for your AI quota"),
-                        &format!("Share it from the AI Quota tab or with `pa2pa quota share {}`.", contact.alias),
+                        &format!(
+                            "Share it from the AI Quota tab or with `pa2pa quota share {}`.",
+                            contact.alias
+                        ),
                     )
                     .await;
                 }
             }
             TrustLevel::AutoRead | TrustLevel::AutoExec => {
-                if !state.quota_allow(format!("answer:{}", contact.alias), ANSWER_INTERVAL).await {
+                if !state
+                    .quota_allow(format!("answer:{}", contact.alias), ANSWER_INTERVAL)
+                    .await
+                {
                     tracing::info!(peer = %contact.alias, "Ignoring repeated quota request (rate limited)");
                     let _ = store.update_message_status(&msg.message_id, "read");
                     return;
@@ -127,7 +139,9 @@ pub async fn handle_quota_signal(
                     )
                     .with_quota(QuotaSignal::Declined);
                     let warm_ep = state.p2p_endpoint.read().await.clone();
-                    let _ = deliver_message(&cfg, &identity, &contact, reply, &store, warm_ep.as_ref()).await;
+                    let _ =
+                        deliver_message(&cfg, &identity, &contact, reply, &store, warm_ep.as_ref())
+                            .await;
                     state.outbox_notify.notify_one();
                     let _ = store.update_message_status(&msg.message_id, "replied");
                     state.emit(DaemonEvent::refresh("quota_request_declined"));
@@ -149,7 +163,9 @@ pub async fn handle_quota_signal(
                             contact.alias
                         )));
                     }
-                    Err(e) => tracing::warn!(peer = %contact.alias, error = %e, "Could not answer quota request"),
+                    Err(e) => {
+                        tracing::warn!(peer = %contact.alias, error = %e, "Could not answer quota request")
+                    }
                 }
             }
         },
@@ -158,7 +174,10 @@ pub async fn handle_quota_signal(
             if contact.trust == TrustLevel::Muted || !alert || !cfg.daemon.notifications {
                 return;
             }
-            if !state.quota_allow(format!("notify:{}", contact.alias), NOTIFY_INTERVAL).await {
+            if !state
+                .quota_allow(format!("notify:{}", contact.alias), NOTIFY_INTERVAL)
+                .await
+            {
                 return;
             }
             let report = pa2pa_core::quota::sanitize_peer_report(&report);
@@ -232,13 +251,19 @@ async fn run_alert_check(state: &Arc<DaemonState>) -> Result<()> {
         let msg = build_quota_report(&cfg.display_name, &report, &candidates, None, None);
         match send_quota_message(state, &cfg, &identity, &store, contact, msg).await {
             Ok(_) => sent += 1,
-            Err(e) => tracing::warn!(peer = %contact.alias, error = %e, "Could not send quota alert"),
+            Err(e) => {
+                tracing::warn!(peer = %contact.alias, error = %e, "Could not send quota alert")
+            }
         }
     }
     // Mark as sent even with zero recipients so it does not retry every 15 minutes.
     alert_state.mark_sent(&candidates, now);
     alert_state.save(&state.paths)?;
-    tracing::info!(windows = candidates.len(), recipients = sent, "Broadcast spare-quota alert");
+    tracing::info!(
+        windows = candidates.len(),
+        recipients = sent,
+        "Broadcast spare-quota alert"
+    );
     state.emit(DaemonEvent::message(format!(
         "Told {sent} contact(s) you have spare AI quota before reset"
     )));
@@ -255,8 +280,23 @@ mod tests {
         let t0 = Instant::now();
         let five = Duration::from_secs(300);
         assert!(allow(&mut map, "answer:bob", t0, five));
-        assert!(!allow(&mut map, "answer:bob", t0 + Duration::from_secs(10), five));
-        assert!(allow(&mut map, "answer:alice", t0 + Duration::from_secs(10), five));
-        assert!(allow(&mut map, "answer:bob", t0 + Duration::from_secs(301), five));
+        assert!(!allow(
+            &mut map,
+            "answer:bob",
+            t0 + Duration::from_secs(10),
+            five
+        ));
+        assert!(allow(
+            &mut map,
+            "answer:alice",
+            t0 + Duration::from_secs(10),
+            five
+        ));
+        assert!(allow(
+            &mut map,
+            "answer:bob",
+            t0 + Duration::from_secs(301),
+            five
+        ));
     }
 }

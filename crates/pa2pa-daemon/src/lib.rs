@@ -325,7 +325,10 @@ async fn p2p_accept_loop(state: Arc<DaemonState>) {
                 P2pFrame::Ping => {
                     let _ = write_p2p_response_and_flush(&mut send, &P2pFrame::Pong).await;
                 }
-                P2pFrame::Activity { thread_id, state: act } => {
+                P2pFrame::Activity {
+                    thread_id,
+                    state: act,
+                } => {
                     let safe_tid = !thread_id.is_empty()
                         && thread_id.len() <= 64
                         && thread_id
@@ -352,7 +355,8 @@ async fn p2p_accept_loop(state: Arc<DaemonState>) {
                             &mut send,
                             &P2pFrame::Error {
                                 code: "sender_mismatch".into(),
-                                message: "Envelope sender does not match authenticated QUIC peer".into(),
+                                message: "Envelope sender does not match authenticated QUIC peer"
+                                    .into(),
                             },
                         )
                         .await;
@@ -465,8 +469,12 @@ async fn outbox_worker_loop(state: Arc<DaemonState>) {
             // 2. Fallback to optional relay
             if !delivered && cfg.transport.relay_enabled() {
                 if let Some(relay_url) = contact.relay.as_deref().or(cfg.relay_url.as_deref()) {
-                    match send_sealed_envelope_via_relay(relay_url, &identity, item.envelope.clone())
-                        .await
+                    match send_sealed_envelope_via_relay(
+                        relay_url,
+                        &identity,
+                        item.envelope.clone(),
+                    )
+                    .await
                     {
                         Ok(_) => delivered = true,
                         Err(e) => {

@@ -2,8 +2,8 @@ use clap::Parser;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use serde::Deserialize;
-use tao::dpi::{LogicalPosition, LogicalSize};
 use std::time::{Duration, Instant};
+use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
@@ -106,7 +106,9 @@ fn current_work_area(window: &Window) -> Option<WorkArea> {
         }
     }
 
-    let monitor = window.current_monitor().or_else(|| window.primary_monitor())?;
+    let monitor = window
+        .current_monitor()
+        .or_else(|| window.primary_monitor())?;
     let scale = monitor.scale_factor();
     let pos = monitor.position();
     let size = monitor.size();
@@ -141,7 +143,11 @@ fn macos_primary_screen_height() -> Option<f64> {
 
 /// Read current window top-left logical position & size (uses exact AppKit `NSRect` on macOS
 /// to avoid physical-pixel rounding jitter during atomic bottom-right resizing).
-fn get_window_rect_logical(window: &Window, fallback_w: f64, fallback_h: f64) -> (f64, f64, f64, f64) {
+fn get_window_rect_logical(
+    window: &Window,
+    fallback_w: f64,
+    fallback_h: f64,
+) -> (f64, f64, f64, f64) {
     #[cfg(target_os = "macos")]
     {
         use objc2::msg_send;
@@ -475,9 +481,8 @@ fn macos_display_space_type(display_id: u32) -> Option<i64> {
     let mut main_fallback = None;
     for d in displays.iter() {
         let space_type = d.find(&k_current).and_then(|cur| {
-            let cur: CFDictionary<CFString, CFType> = unsafe {
-                CFDictionary::wrap_under_get_rule(cur.as_CFTypeRef() as CFDictionaryRef)
-            };
+            let cur: CFDictionary<CFString, CFType> =
+                unsafe { CFDictionary::wrap_under_get_rule(cur.as_CFTypeRef() as CFDictionaryRef) };
             cur.find(&k_type)?.downcast::<CFNumber>()?.to_i64()
         });
         if single {
@@ -535,7 +540,8 @@ fn macos_onscreen_windows() -> Vec<ScreenWindow> {
         if raw.is_null() {
             continue;
         }
-        let dict: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_get_rule(raw) };
+        let dict: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_get_rule(raw) };
         let (Some(pid), Some(layer)) = (number(&dict, &k_pid), number(&dict, &k_layer)) else {
             continue;
         };
@@ -543,8 +549,9 @@ fn macos_onscreen_windows() -> Vec<ScreenWindow> {
         let Some(bounds_ref) = dict.find(&k_bounds) else {
             continue;
         };
-        let bounds_dict: CFDictionary =
-            unsafe { CFDictionary::wrap_under_get_rule(bounds_ref.as_CFTypeRef() as CFDictionaryRef) };
+        let bounds_dict: CFDictionary = unsafe {
+            CFDictionary::wrap_under_get_rule(bounds_ref.as_CFTypeRef() as CFDictionaryRef)
+        };
         let Some(b) = CGRect::from_dict_representation(&bounds_dict) else {
             continue;
         };
@@ -568,7 +575,8 @@ fn macos_onscreen_windows() -> Vec<ScreenWindow> {
 #[cfg(target_os = "macos")]
 fn macos_observe_fullscreen_triggers(
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
-) -> Vec<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>> {
+) -> Vec<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>>
+{
     use block2::RcBlock;
     use objc2_app_kit::{
         NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
@@ -591,7 +599,9 @@ fn macos_observe_fullscreen_triggers(
             let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
                 let _ = proxy.send_event(AppEvent::FullscreenTrigger { space_changed });
             });
-            unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) }
+            unsafe {
+                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+            }
         })
         .collect()
 }
@@ -636,7 +646,11 @@ fn position_window_bottom_right(window: &Window, win_w: f64, win_h: f64) {
 )]
 struct Args {
     /// Base URL of the local pa2pa daemon (e.g. http://127.0.0.1:4789)
-    #[arg(long, default_value = "http://127.0.0.1:4789", env = "PA2PA_DAEMON_URL")]
+    #[arg(
+        long,
+        default_value = "http://127.0.0.1:4789",
+        env = "PA2PA_DAEMON_URL"
+    )]
     url: String,
     /// Start hidden in the system tray / menu bar until an approval arrives or hotkey is pressed
     #[arg(long)]
@@ -679,7 +693,9 @@ enum AppEvent {
     HotKey(GlobalHotKeyEvent),
     /// A Space (`space_changed`) or frontmost-app change happened: re-evaluate fullscreen soon.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    FullscreenTrigger { space_changed: bool },
+    FullscreenTrigger {
+        space_changed: bool,
+    },
 }
 
 /// Programmatically render a crisp 32x32 RGBA tray/menu-bar icon with live status dot.
@@ -688,9 +704,9 @@ fn build_tray_icon(state: TrayVisual) -> anyhow::Result<Icon> {
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
 
     let (dot_r, dot_g, dot_b) = match state {
-        TrayVisual::Connected => (52u8, 211u8, 153u8),       // emerald
+        TrayVisual::Connected => (52u8, 211u8, 153u8), // emerald
         TrayVisual::PendingApproval => (251u8, 191u8, 36u8), // amber
-        TrayVisual::Offline => (248u8, 113u8, 113u8),        // coral red
+        TrayVisual::Offline => (248u8, 113u8, 113u8),  // coral red
     };
 
     for y in 0..SIZE {
@@ -935,7 +951,10 @@ fn main() -> anyhow::Result<()> {
         }
 
         // Hotkey / tray "Show / Hide": hide if shown, otherwise show (even over a fullscreen app).
-        let toggle = |is_visible: &mut bool, fs_active: &mut bool, fs_override: &mut bool, shown: &mut bool| {
+        let toggle = |is_visible: &mut bool,
+                      fs_active: &mut bool,
+                      fs_override: &mut bool,
+                      shown: &mut bool| {
             if *shown {
                 *is_visible = false;
                 *fs_override = false;
@@ -975,16 +994,31 @@ fn main() -> anyhow::Result<()> {
             }
             Event::UserEvent(AppEvent::HotKey(hk)) => {
                 if hk.id == toggle_hotkey_id && hk.state == HotKeyState::Pressed {
-                    toggle(&mut is_visible, &mut fs_active, &mut fs_override, &mut shown);
+                    toggle(
+                        &mut is_visible,
+                        &mut fs_active,
+                        &mut fs_override,
+                        &mut shown,
+                    );
                 }
             }
             Event::UserEvent(AppEvent::Menu(ev)) => {
                 if ev.id == toggle_id {
-                    toggle(&mut is_visible, &mut fs_active, &mut fs_override, &mut shown);
+                    toggle(
+                        &mut is_visible,
+                        &mut fs_active,
+                        &mut fs_override,
+                        &mut shown,
+                    );
                 } else if ev.id == reset_pos_id {
                     position_window_bottom_right(&window, cur_w, cur_h);
                     if !shown {
-                        toggle(&mut is_visible, &mut fs_active, &mut fs_override, &mut shown);
+                        toggle(
+                            &mut is_visible,
+                            &mut fs_active,
+                            &mut fs_override,
+                            &mut shown,
+                        );
                     }
                 } else if ev.id == dashboard_id {
                     let _ = open::that(&base_url);
@@ -1038,9 +1072,7 @@ fn main() -> anyhow::Result<()> {
                             if pending_approvals > 1 { "s" } else { "" }
                         )
                     } else if relay_connected {
-                        format!(
-                            "pa2pa · Online ({online_peers} peers, {unread_messages} unread)"
-                        )
+                        format!("pa2pa · Online ({online_peers} peers, {unread_messages} unread)")
                     } else {
                         "pa2pa · Relay Offline".to_string()
                     };
@@ -1109,12 +1141,22 @@ mod tests {
     use super::*;
 
     fn win(pid: i32, layer: i64, x: f64, y: f64, w: f64, h: f64) -> ScreenWindow {
-        ScreenWindow { owner_pid: pid, layer, alpha: 1.0, bounds: Rect { x, y, w, h } }
+        ScreenWindow {
+            owner_pid: pid,
+            layer,
+            alpha: 1.0,
+            bounds: Rect { x, y, w, h },
+        }
     }
 
     #[test]
     fn fullscreen_detected_only_for_frontmost_window_covering_whole_display() {
-        let display = Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 };
+        let display = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1512.0,
+            h: 982.0,
+        };
         let own = 100;
         // Native fullscreen / YouTube fullscreen: frontmost app's window covers the entire display.
         let fs = [win(42, 0, 0.0, 0.0, 1512.0, 982.0)];
@@ -1137,10 +1179,20 @@ mod tests {
 
     #[test]
     fn fullscreen_on_secondary_display_does_not_hide_pill_on_primary() {
-        let primary = Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 };
+        let primary = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1512.0,
+            h: 982.0,
+        };
         let external = [win(42, 0, 1512.0, -200.0, 2560.0, 1440.0)];
         assert!(!frontmost_is_fullscreen(&external, 42, 100, &primary));
-        let ext_display = Rect { x: 1512.0, y: -200.0, w: 2560.0, h: 1440.0 };
+        let ext_display = Rect {
+            x: 1512.0,
+            y: -200.0,
+            w: 2560.0,
+            h: 1440.0,
+        };
         assert!(frontmost_is_fullscreen(&external, 42, 100, &ext_display));
     }
 
@@ -1153,7 +1205,10 @@ mod tests {
         for w in &windows {
             println!("{w:?}");
         }
-        assert!(!windows.is_empty(), "window server returned no on-screen windows");
+        assert!(
+            !windows.is_empty(),
+            "window server returned no on-screen windows"
+        );
     }
 
     #[test]

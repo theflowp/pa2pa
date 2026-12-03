@@ -311,8 +311,8 @@ impl PeerPublicKey {
     /// Parse an OpenSSH public key line (`ssh-ed25519 AAAA... [optional comment]`).
     pub fn from_openssh(line: &str) -> Result<Self> {
         let trimmed = line.trim();
-        let ssh_pub = SshPublicKey::from_openssh(trimmed)
-            .map_err(|e| CryptoError::SshKey(e.to_string()))?;
+        let ssh_pub =
+            SshPublicKey::from_openssh(trimmed).map_err(|e| CryptoError::SshKey(e.to_string()))?;
         let fingerprint = ssh_pub.fingerprint(HashAlg::Sha256).to_string();
         match ssh_pub.key_data() {
             KeyData::Ed25519(pk) => {
@@ -406,10 +406,7 @@ fn build_aad(
     sender_fp: &str,
     recipient_fp: &str,
 ) -> Vec<u8> {
-    format!(
-        "v{version}|{message_id}|{timestamp}|{sender_fp}|{recipient_fp}"
-    )
-    .into_bytes()
+    format!("v{version}|{message_id}|{timestamp}|{sender_fp}|{recipient_fp}").into_bytes()
 }
 
 #[allow(clippy::too_many_arguments)] // one argument per signed envelope field
@@ -633,8 +630,14 @@ mod tests {
         let eve = Identity::generate("eve").unwrap();
 
         let msg = b"Hey Flo's agent, can you check the API schema in mon-app?";
-        let env = seal_envelope(&benjamin, &flo.to_peer_public_key(), "msg-1", 1700000000, msg)
-            .unwrap();
+        let env = seal_envelope(
+            &benjamin,
+            &flo.to_peer_public_key(),
+            "msg-1",
+            1700000000,
+            msg,
+        )
+        .unwrap();
 
         let decrypted = open_envelope(&flo, &benjamin.to_peer_public_key(), &env).unwrap();
         assert_eq!(decrypted, msg);
@@ -674,6 +677,9 @@ mod tests {
         assert_eq!(flo.decrypt_local_text(&enc).unwrap(), secret);
         assert!(eve.decrypt_local_text(&enc).is_err());
         // Legacy plaintext rows still readable
-        assert_eq!(flo.decrypt_local_text("plain legacy").unwrap(), "plain legacy");
+        assert_eq!(
+            flo.decrypt_local_text("plain legacy").unwrap(),
+            "plain legacy"
+        );
     }
 }

@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use pa2pa_core::{
-    deliver_message, quota, format_mcp_envelope, local_endpoint_id, pull_pending_messages, Config,
+    deliver_message, format_mcp_envelope, local_endpoint_id, pull_pending_messages, quota, Config,
     ContactStore, Pa2paPaths, Store,
 };
 use pa2pa_crypto::Identity;
@@ -78,24 +78,24 @@ pub async fn run_mcp_stdio(paths: Pa2paPaths) -> Result<()> {
             continue;
         };
 
-        let resp = match handle_request(&paths, &req.method, req.params.unwrap_or(Value::Null)).await
-        {
-            Ok(result) => RpcResponse {
-                jsonrpc: "2.0",
-                id,
-                result: Some(result),
-                error: None,
-            },
-            Err(e) => RpcResponse {
-                jsonrpc: "2.0",
-                id,
-                result: None,
-                error: Some(RpcError {
-                    code: -32603,
-                    message: e.to_string(),
-                }),
-            },
-        };
+        let resp =
+            match handle_request(&paths, &req.method, req.params.unwrap_or(Value::Null)).await {
+                Ok(result) => RpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: Some(result),
+                    error: None,
+                },
+                Err(e) => RpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(RpcError {
+                        code: -32603,
+                        message: e.to_string(),
+                    }),
+                },
+            };
 
         write_response(&mut stdout, &resp).await?;
     }
@@ -132,7 +132,10 @@ async fn handle_request(paths: &Pa2paPaths, method: &str, params: Value) -> Resu
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("Missing tool name"))?;
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             match call_tool(paths, name, args).await {
                 Ok(data) => Ok(json!({
                     "content": [{
@@ -341,10 +344,7 @@ async fn call_tool(paths: &Pa2paPaths, name: &str, args: Value) -> Result<Value>
                 .get("sync_relay")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let limit = args
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(20) as usize;
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
             tool_check_inbox(paths, unread_only, sync_relay, limit).await
         }
         "pa2pa_read_thread" => tool_read_thread(paths, args),
@@ -398,7 +398,10 @@ async fn tool_send_message(paths: &Pa2paPaths, args: Value) -> Result<Value> {
         .get("message")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("Missing `message`"))?;
-    let subject = args.get("subject").and_then(|v| v.as_str()).map(String::from);
+    let subject = args
+        .get("subject")
+        .and_then(|v| v.as_str())
+        .map(String::from);
     let thread_id = args
         .get("thread_id")
         .and_then(|v| v.as_str())
@@ -423,9 +426,9 @@ async fn tool_send_message(paths: &Pa2paPaths, args: Value) -> Result<Value> {
     let cfg = Config::load(paths)?;
     let id = Identity::load_openssh(&cfg.key_path)?;
     let contacts = ContactStore::new(paths);
-    let contact = contacts
-        .get(to)?
-        .ok_or_else(|| anyhow!("Contact `{to}` is not whitelisted. Add them with `pa2pa contact add {to} ...`"))?;
+    let contact = contacts.get(to)?.ok_or_else(|| {
+        anyhow!("Contact `{to}` is not whitelisted. Add them with `pa2pa contact add {to} ...`")
+    })?;
     let store = Store::open_encrypted(&paths.db_path(), id.clone())?;
 
     let msg = AgentMessage::new_chat(
@@ -692,7 +695,10 @@ async fn tool_quota_status(paths: &Pa2paPaths, args: Value) -> Result<Value> {
 }
 
 async fn tool_share_quota(paths: &Pa2paPaths, args: Value) -> Result<Value> {
-    let to = args.get("to").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+    let to = args
+        .get("to")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
     let thread_id = args
         .get("thread_id")
         .and_then(|v| v.as_str())
@@ -714,7 +720,9 @@ async fn tool_share_quota(paths: &Pa2paPaths, args: Value) -> Result<Value> {
         }
     };
     if recipients.is_empty() {
-        return Err(anyhow!("No recipients (no non-muted contacts selected for quota alerts)"));
+        return Err(anyhow!(
+            "No recipients (no non-muted contacts selected for quota alerts)"
+        ));
     }
     let report = quota::collect_local_quota(&cfg.quota.providers).await;
     if quota::shareable_report(&report).providers.is_empty() {

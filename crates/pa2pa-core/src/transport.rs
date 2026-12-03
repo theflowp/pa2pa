@@ -89,7 +89,8 @@ pub async fn deliver_message(
         } else {
             match bind_p2p_endpoint(identity).await {
                 Ok(ep) => {
-                    let r = send_p2p_envelope(&ep, peer_id, &envelope, Duration::from_secs(6)).await;
+                    let r =
+                        send_p2p_envelope(&ep, peer_id, &envelope, Duration::from_secs(6)).await;
                     ep.close().await;
                     r
                 }
@@ -159,7 +160,12 @@ pub async fn deliver_message(
     }
 
     persist_outbound(store, contact, &msg, "queued")?;
-    store.enqueue_outbox(&contact.alias, &contact.fingerprint, &envelope, Some(&combined_err))?;
+    store.enqueue_outbox(
+        &contact.alias,
+        &contact.fingerprint,
+        &envelope,
+        Some(&combined_err),
+    )?;
 
     Ok(DeliveryOutcome {
         message: msg,
@@ -168,7 +174,12 @@ pub async fn deliver_message(
     })
 }
 
-fn persist_outbound(store: &Store, contact: &Contact, msg: &AgentMessage, status: &str) -> Result<()> {
+fn persist_outbound(
+    store: &Store,
+    contact: &Contact,
+    msg: &AgentMessage,
+    status: &str,
+) -> Result<()> {
     let stored = StoredMessage {
         id: msg.message_id.clone(),
         thread_id: msg.thread_id.clone(),

@@ -181,7 +181,9 @@ pub fn restart_service() -> Result<()> {
             restarted += 1;
         }
         if restarted == 0 {
-            println!("No pa2pa systemd user services are installed. Run `pa2pa service install` first.");
+            println!(
+                "No pa2pa systemd user services are installed. Run `pa2pa service install` first."
+            );
         }
         return Ok(());
     }
@@ -360,10 +362,7 @@ fn macos_uid() -> Result<String> {
 #[cfg(target_os = "macos")]
 fn launchctl_service_state(uid: &str, label: &str) -> LaunchdState {
     let target = format!("gui/{uid}/{label}");
-    let Ok(out) = Command::new("launchctl")
-        .args(["print", &target])
-        .output()
-    else {
+    let Ok(out) = Command::new("launchctl").args(["print", &target]).output() else {
         return LaunchdState::NotLoaded;
     };
     if !out.status.success() {

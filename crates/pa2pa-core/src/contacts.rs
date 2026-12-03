@@ -15,7 +15,6 @@ pub enum TrustLevel {
     AutoExec,
 }
 
-
 impl TrustLevel {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -149,7 +148,10 @@ impl Contact {
         let rest = trimmed
             .strip_prefix("---")
             .context("Contact file must start with YAML frontmatter `---`")?;
-        let rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix('\n')).unwrap_or(rest);
+        let rest = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            .unwrap_or(rest);
         let end_idx = rest
             .find("\n---")
             .context("Contact file missing closing YAML frontmatter `---`")?;
@@ -263,7 +265,9 @@ impl ContactStore {
                 let raw = fs::read_to_string(&path)?;
                 match Contact::from_markdown(&raw) {
                     Ok(c) => out.push(c),
-                    Err(e) => tracing::warn!(path = %path.display(), error = %e, "Skipping invalid contact file"),
+                    Err(e) => {
+                        tracing::warn!(path = %path.display(), error = %e, "Skipping invalid contact file")
+                    }
                 }
             }
         }

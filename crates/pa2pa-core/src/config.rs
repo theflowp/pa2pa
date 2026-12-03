@@ -80,7 +80,6 @@ pub enum RunnerKind {
     None,
 }
 
-
 impl RunnerKind {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -259,7 +258,6 @@ pub enum TransportMode {
     RelayOnly,
 }
 
-
 impl TransportMode {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -292,7 +290,9 @@ impl std::str::FromStr for TransportMode {
             "hybrid" | "auto" => Ok(Self::Hybrid),
             "p2p" | "p2p-only" | "direct" => Ok(Self::P2pOnly),
             "relay" | "relay-only" => Ok(Self::RelayOnly),
-            other => anyhow::bail!("Unknown transport `{other}`. Valid: hybrid, p2p-only, relay-only"),
+            other => {
+                anyhow::bail!("Unknown transport `{other}`. Valid: hybrid, p2p-only, relay-only")
+            }
         }
     }
 }

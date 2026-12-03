@@ -13,13 +13,8 @@ pub enum ExecutionMode {
 #[derive(Clone, Debug)]
 pub enum PolicyDecision {
     DropMuted,
-    RequireHumanApproval {
-        reason: String,
-    },
-    AllowAutoRespond {
-        mode: ExecutionMode,
-        prompt: String,
-    },
+    RequireHumanApproval { reason: String },
+    AllowAutoRespond { mode: ExecutionMode, prompt: String },
 }
 
 const ESCALATE_PREFIX: &str = "[PA2PA_ESCALATE:";
@@ -86,10 +81,7 @@ pub fn build_safe_agent_prompt(
     history: &[StoredMessage],
     mode: &ExecutionMode,
 ) -> String {
-    let display = contact
-        .display_name
-        .as_deref()
-        .unwrap_or(&contact.alias);
+    let display = contact.display_name.as_deref().unwrap_or(&contact.alias);
 
     let mode_rules = match mode {
         ExecutionMode::ReadOnly => {
@@ -275,7 +267,15 @@ mod tests {
             "Trusted colleague",
         )
         .unwrap();
-        let msg = AgentMessage::new_chat("benjamin", Some("claude".into()), "Ping", None, None, None, 4);
+        let msg = AgentMessage::new_chat(
+            "benjamin",
+            Some("claude".into()),
+            "Ping",
+            None,
+            None,
+            None,
+            4,
+        );
         match evaluate_incoming(&c, &msg, &[]) {
             PolicyDecision::RequireHumanApproval { reason } => {
                 assert!(reason.contains("max automatic turns"));
@@ -316,12 +316,23 @@ mod tests {
             })
             .collect();
         // Peer maliciously claims auto_turn = 0
-        let msg = AgentMessage::new_chat("benjamin", Some("claude".into()), "Loop forever", None, Some("t1".into()), None, 0);
+        let msg = AgentMessage::new_chat(
+            "benjamin",
+            Some("claude".into()),
+            "Loop forever",
+            None,
+            Some("t1".into()),
+            None,
+            0,
+        );
         match evaluate_incoming(&c, &msg, &history) {
             PolicyDecision::RequireHumanApproval { reason } => {
                 assert!(reason.contains("max automatic turns"));
             }
-            other => panic!("expected approval due to local auto-turn history, got {:?}", other),
+            other => panic!(
+                "expected approval due to local auto-turn history, got {:?}",
+                other
+            ),
         }
     }
 }

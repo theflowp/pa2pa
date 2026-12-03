@@ -89,7 +89,9 @@ pub fn run_setup_mcp(paths: &Pa2paPaths, apply: bool, target: &str) -> Result<()
         println!("command = \"{exe_escaped}\"");
         println!("args = [{args_toml}]\n");
 
-        println!("=== Antigravity (~/.gemini/config/mcp_config.json) & Cursor (~/.cursor/mcp.json) ===");
+        println!(
+            "=== Antigravity (~/.gemini/config/mcp_config.json) & Cursor (~/.cursor/mcp.json) ==="
+        );
         println!(
             "{{\n  \"mcpServers\": {{\n    \"pa2pa\": {{\n      \"command\": {},\n      \"args\": {args_json}\n    }}\n  }}\n}}\n",
             serde_json::to_string(&exe)?
@@ -417,7 +419,9 @@ fn file_mode(path: &Path) -> Option<u32> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o777)
+        fs::metadata(path)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777)
     }
     #[cfg(not(unix))]
     {
@@ -524,12 +528,7 @@ fn parse_strict_json_object(path: &Path, raw: &str) -> Result<Value> {
     Ok(val)
 }
 
-fn merge_mcp_servers_json(
-    path: &Path,
-    root_key: &str,
-    exe: &str,
-    args: &[String],
-) -> Result<()> {
+fn merge_mcp_servers_json(path: &Path, root_key: &str, exe: &str, args: &[String]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -542,9 +541,7 @@ fn merge_mcp_servers_json(
     };
 
     let map = doc.as_object_mut().unwrap();
-    let servers = map
-        .entry(root_key.to_string())
-        .or_insert_with(|| json!({}));
+    let servers = map.entry(root_key.to_string()).or_insert_with(|| json!({}));
     if !servers.is_object() {
         bail!(
             "Refusing to overwrite {}: `{root_key}` is not a JSON object (existing file left untouched).",
@@ -772,10 +769,7 @@ pub fn inspect_mcp_registrations(_paths: &Pa2paPaths) -> Vec<McpCheck> {
                         .and_then(|v| v.as_object())
                         .and_then(|m| m.get("pa2pa"))
                     {
-                        let cmd = entry
-                            .get("command")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
+                        let cmd = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
                         if cmd.is_empty() || check_command_exists(cmd) {
                             checks.push(McpCheck {
                                 tool: "Claude Code",
@@ -786,7 +780,9 @@ pub fn inspect_mcp_registrations(_paths: &Pa2paPaths) -> Vec<McpCheck> {
                             checks.push(McpCheck {
                                 tool: "Claude Code",
                                 status: CheckStatus::Warn,
-                                detail: format!("registered (user scope), but command missing: {cmd}"),
+                                detail: format!(
+                                    "registered (user scope), but command missing: {cmd}"
+                                ),
                             });
                         }
                     } else {
@@ -868,10 +864,7 @@ pub fn inspect_mcp_registrations(_paths: &Pa2paPaths) -> Vec<McpCheck> {
                         .and_then(|v| v.as_table())
                         .and_then(|t| t.get("pa2pa"))
                     {
-                        let cmd = entry
-                            .get("command")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
+                        let cmd = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
                         let cli_note = if cli_installed {
                             ""
                         } else {
@@ -881,13 +874,19 @@ pub fn inspect_mcp_registrations(_paths: &Pa2paPaths) -> Vec<McpCheck> {
                             checks.push(McpCheck {
                                 tool: "Codex",
                                 status: CheckStatus::Ok,
-                                detail: format!("registered ({} -> {cmd}){cli_note}", path.display()),
+                                detail: format!(
+                                    "registered ({} -> {cmd}){cli_note}",
+                                    path.display()
+                                ),
                             });
                         } else {
                             checks.push(McpCheck {
                                 tool: "Codex",
                                 status: CheckStatus::Warn,
-                                detail: format!("registered in {}, but command missing: {cmd}", path.display()),
+                                detail: format!(
+                                    "registered in {}, but command missing: {cmd}",
+                                    path.display()
+                                ),
                             });
                         }
                     } else {
@@ -959,10 +958,7 @@ pub fn inspect_mcp_registrations(_paths: &Pa2paPaths) -> Vec<McpCheck> {
                             })
                         });
                     if let Some(entry) = entry {
-                        let cmd = entry
-                            .get("command")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
+                        let cmd = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
                         let cli_note = if cli_installed {
                             ""
                         } else {
@@ -972,13 +968,19 @@ pub fn inspect_mcp_registrations(_paths: &Pa2paPaths) -> Vec<McpCheck> {
                             checks.push(McpCheck {
                                 tool: "Mistral Vibe",
                                 status: CheckStatus::Ok,
-                                detail: format!("registered ({} -> {cmd}){cli_note}", path.display()),
+                                detail: format!(
+                                    "registered ({} -> {cmd}){cli_note}",
+                                    path.display()
+                                ),
                             });
                         } else {
                             checks.push(McpCheck {
                                 tool: "Mistral Vibe",
                                 status: CheckStatus::Warn,
-                                detail: format!("registered in {}, but command missing: {cmd}", path.display()),
+                                detail: format!(
+                                    "registered in {}, but command missing: {cmd}",
+                                    path.display()
+                                ),
                             });
                         }
                     } else if legacy.is_file() {
@@ -1039,10 +1041,7 @@ pub fn inspect_mcp_registrations(_paths: &Pa2paPaths) -> Vec<McpCheck> {
     // 5. OpenCode (`~/.config/opencode/opencode.json`)
     {
         let cli_installed = pa2pa_daemon::runners::find_in_path("opencode").is_some();
-        let path = home
-            .join(".config")
-            .join("opencode")
-            .join("opencode.json");
+        let path = home.join(".config").join("opencode").join("opencode.json");
         checks.push(inspect_json_mcp_file(
             "OpenCode",
             &path,
@@ -1182,7 +1181,11 @@ mod tests {
         let args = compute_mcp_args(&paths);
         assert_eq!(
             args,
-            vec!["--home".to_string(), custom.display().to_string(), "mcp".to_string()]
+            vec![
+                "--home".to_string(),
+                custom.display().to_string(),
+                "mcp".to_string()
+            ]
         );
         let _ = fs::remove_dir_all(&custom);
     }
@@ -1231,7 +1234,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
             for b in &backups {
                 assert_eq!(fs::metadata(b).unwrap().permissions().mode() & 0o777, 0o600);
             }
@@ -1259,7 +1265,12 @@ mod tests {
         assert_eq!(servers[0]["transport"].as_str(), Some("stdio"));
         assert_eq!(servers[0]["command"].as_str(), Some("/bin/pa2pa-1"));
 
-        let s2 = merge_vibe_toml(&path, "/bin/pa2pa-2", &["--home".into(), "/tmp/h".into(), "mcp".into()]).unwrap();
+        let s2 = merge_vibe_toml(
+            &path,
+            "/bin/pa2pa-2",
+            &["--home".into(), "/tmp/h".into(), "mcp".into()],
+        )
+        .unwrap();
         assert_eq!(s2, MergeStatus::Updated);
         let raw2 = fs::read_to_string(&path).unwrap();
         let parsed2: toml::Value = toml::from_str(&raw2).unwrap();
