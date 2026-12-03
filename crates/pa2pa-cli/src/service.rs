@@ -154,7 +154,7 @@ pub fn restart_service() -> Result<()> {
         if restarted == 0 {
             println!("No pa2pa LaunchAgents are installed. Run `pa2pa service install` first.");
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]

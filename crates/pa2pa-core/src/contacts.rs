@@ -5,20 +5,16 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum TrustLevel {
     Muted,
+    #[default]
     Ask,
     AutoRead,
     AutoExec,
 }
 
-impl Default for TrustLevel {
-    fn default() -> Self {
-        Self::Ask
-    }
-}
 
 impl TrustLevel {
     pub fn as_str(&self) -> &'static str {

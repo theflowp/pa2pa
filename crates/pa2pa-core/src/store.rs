@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use pa2pa_crypto::{EncryptedEnvelope, Identity};
-use pa2pa_proto::Attachment;
+use pa2pa_proto::{Attachment, QuotaReport};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -71,6 +71,16 @@ pub struct OutboxEntry {
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub next_retry_at: DateTime<Utc>,
+}
+
+/// Latest AI quota report received from a contact.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PeerQuotaRecord {
+    pub peer_alias: String,
+    pub report: QuotaReport,
+    /// True when the peer broadcast it as a "spare quota" alert.
+    pub alert: bool,
+    pub received_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -151,7 +161,13 @@ impl Store {
                  created_at TEXT NOT NULL,
                  next_retry_at TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_outbox_retry ON outbox(next_retry_at);",
+             CREATE INDEX IF NOT EXISTS idx_outbox_retry ON outbox(next_retry_at);
+             CREATE TABLE IF NOT EXISTS peer_quotas (
+                 peer_alias TEXT PRIMARY KEY,
+                 report_json TEXT NOT NULL,
+                 alert INTEGER NOT NULL DEFAULT 0,
+                 received_at TEXT NOT NULL
+             );",
         )?;
         // Backwards-compatible migration for existing DBs without attachments_json
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachments_json TEXT", []);
@@ -353,6 +369,7 @@ impl Store {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_approval(
         &self,
         message_id: &str,
@@ -558,6 +575,61 @@ impl Store {
         Ok(conn.execute("DELETE FROM outbox WHERE created_at < ?1", params![cutoff])?)
     }
 
+/// Store a contact's quota report unless a newer one (by the peer's `generated_at`) is
+    /// already stored, e.g. when a queued outbox message arrives late. Returns whether stored.
+    pub fn upsert_peer_quota(&self, peer_alias: &str, report: &QuotaReport, alert: bool) -> Result<bool> {
+        let enc = self.enc(&serde_json::to_string(report)?)?;
+        let existing: Option<String> = {
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT report_json FROM peer_quotas WHERE peer_alias = ?1",
+                params![peer_alias],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+        if let Some(raw) = existing {
+            if let Ok(prev) = serde_json::from_str::<QuotaReport>(&self.dec(raw)) {
+                if prev.generated_at > report.generated_at {
+                    return Ok(false);
+                }
+            }
+        }
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO peer_quotas (peer_alias, report_json, alert, received_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(peer_alias) DO UPDATE SET report_json = excluded.report_json, alert = excluded.alert, received_at = excluded.received_at",
+            params![peer_alias, enc, alert as i64, Utc::now().to_rfc3339()],
+        )?;
+        Ok(true)
+    }
+
+    pub fn list_peer_quotas(&self) -> Result<Vec<PeerQuotaRecord>> {
+        let rows: Vec<(String, String, i64, String)> = {
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stmt = conn.prepare(
+                "SELECT peer_alias, report_json, alert, received_at FROM peer_quotas ORDER BY peer_alias",
+            )?;
+            let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            it.collect::<rusqlite::Result<_>>()?
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|(peer_alias, raw, alert, at)| {
+                let report = serde_json::from_str(&self.dec(raw)).ok()?;
+                let received_at = DateTime::parse_from_rfc3339(&at)
+                    .map(|d| d.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                Some(PeerQuotaRecord {
+                    peer_alias,
+                    report,
+                    alert: alert != 0,
+                    received_at,
+                })
+            })
+            .collect())
+    }
+
     pub fn counts(&self) -> Result<InboxCounts> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let unread_messages: i64 = conn.query_row(
@@ -631,4 +703,44 @@ fn row_to_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> 
         created_at,
         decided_at,
     })
+}
+
+#[cfg(test)]
+mod peer_quota_tests {
+    use super::*;
+    use pa2pa_proto::{ProviderQuota, QuotaWindow};
+
+    fn report(at: &str, used: f64) -> QuotaReport {
+        QuotaReport {
+            generated_at: DateTime::parse_from_rfc3339(at).unwrap().with_timezone(&Utc),
+            providers: vec![ProviderQuota {
+                provider: "claude".into(),
+                windows: vec![QuotaWindow {
+                    label: "Weekly (all models)".into(),
+                    used_percent: used,
+                    resets_at: None,
+                    window_minutes: Some(10080),
+                }],
+                ..Default::default()
+            }],
+        }
+    }
+
+    #[test]
+    fn late_reports_do_not_overwrite_newer_ones() {
+        let path = std::env::temp_dir().join(format!("pa2pa-test-{}.db", Uuid::new_v4()));
+        let store = Store::open(&path).unwrap();
+        assert!(store.upsert_peer_quota("bob", &report("2026-12-03T10:00:00Z", 10.0), false).unwrap());
+        assert!(store.upsert_peer_quota("bob", &report("2026-12-03T12:00:00Z", 20.0), true).unwrap());
+        // Delayed delivery of an older snapshot is ignored.
+        assert!(!store.upsert_peer_quota("bob", &report("2026-12-03T11:00:00Z", 99.0), false).unwrap());
+        let rows = store.list_peer_quotas().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].report.providers[0].windows[0].used_percent, 20.0);
+        assert!(rows[0].alert);
+        drop(store);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+    }
 }

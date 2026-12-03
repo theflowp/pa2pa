@@ -219,6 +219,50 @@ enum Commands {
 
     /// Check local setup, SSH key, MCP registrations, background services, and installed agent CLIs
     Doctor,
+
+    /// AI subscription quota (Claude Code, Codex, Antigravity): show it, share it, ask contacts, configure spare-quota alerts
+    Quota {
+        #[command(subcommand)]
+        action: Option<QuotaCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum QuotaCmd {
+    /// Show your quota and the latest quota your contacts shared (default)
+    Show {
+        /// Print raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send your current quota to a contact, or to the alert recipients when omitted
+    Share { to: Option<String> },
+    /// Ask a contact how much quota they have left (their daemon answers automatically)
+    Ask { to: String },
+    /// Configure the spare-quota alert (broadcast when a weekly window resets soon with quota left)
+    Alert {
+        /// Turn the alert on
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Turn the alert off
+        #[arg(long)]
+        off: bool,
+        /// Alert when the reset is at most this many hours away (default 24, max 72)
+        #[arg(long)]
+        hours: Option<u32>,
+        /// ...and at least this percentage of quota is left (default 30)
+        #[arg(long)]
+        min_remaining: Option<u8>,
+        /// Only alert these contacts (comma-separated aliases)
+        #[arg(long, value_delimiter = ',', conflicts_with = "to_all")]
+        to: Vec<String>,
+        /// Alert every non-muted contact (default)
+        #[arg(long)]
+        to_all: bool,
+        /// Automatically answer contacts who ask for your quota (true/false)
+        #[arg(long)]
+        share_on_request: Option<bool>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -418,6 +462,9 @@ async fn main() -> Result<()> {
         }
         Commands::SetupMcp { apply, target } => setup_mcp::run_setup_mcp(&paths, apply, &target)?,
         Commands::Doctor => cmd_doctor(&paths).await?,
+        Commands::Quota { action } => {
+            cmd_quota(&paths, action.unwrap_or(QuotaCmd::Show { json: false })).await?
+        }
     }
 
     Ok(())
@@ -495,6 +542,7 @@ fn cmd_init(
             default_runner: runner,
             ..DaemonConfig::default()
         },
+        quota: Default::default(),
     };
     cfg.save(paths)?;
     let _ = Store::open_encrypted(&paths.db_path(), identity.clone())?;
@@ -786,6 +834,173 @@ async fn cmd_send(
     Ok(())
 }
 
+async fn cmd_quota(paths: &Pa2paPaths, action: QuotaCmd) -> Result<()> {
+    use pa2pa_core::quota;
+    let mut cfg = Config::load(paths)?;
+    let now = chrono::Utc::now();
+    match action {
+        QuotaCmd::Show { json } => {
+            let report = quota::collect_local_quota(&cfg.quota.providers).await;
+            let id = Identity::load_openssh(&cfg.key_path)?;
+            let peers = Store::open_encrypted(&paths.db_path(), id)?.list_peer_quotas()?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "mine": report,
+                        "peers": peers,
+                        "settings": cfg.quota,
+                    }))?
+                );
+                return Ok(());
+            }
+            println!("Your AI quota\n{}", indent(&quota::format_report(&report, now)));
+            for p in &peers {
+                println!(
+                    "\n@{} (shared {} ago{})\n{}",
+                    p.peer_alias,
+                    humanize_age(now - p.received_at),
+                    if p.alert { ", spare-quota alert" } else { "" },
+                    indent(&quota::format_report(&p.report, now))
+                );
+            }
+            let q = &cfg.quota;
+            println!(
+                "\nSpare-quota alert: {} (reset within {}h, at least {}% left, to {})",
+                if q.alert_enabled { "on" } else { "off" },
+                q.alert_hours_before_reset,
+                q.alert_min_remaining_percent,
+                if q.alert_all_contacts {
+                    "all contacts".to_string()
+                } else if q.alert_recipients.is_empty() {
+                    "nobody".to_string()
+                } else {
+                    q.alert_recipients.join(", ")
+                }
+            );
+            println!(
+                "Answer quota requests automatically: {}",
+                if q.share_on_request { "yes" } else { "no" }
+            );
+        }
+        QuotaCmd::Share { to } => {
+            let id = Identity::load_openssh(&cfg.key_path)?;
+            let contacts = ContactStore::new(paths);
+            let recipients = match to {
+                Some(alias) => vec![contacts
+                    .get(&alias)?
+                    .ok_or_else(|| anyhow!("Contact `{alias}` is not whitelisted"))?],
+                None => quota::alert_recipients(&cfg.quota, contacts.list()?),
+            };
+            if recipients.is_empty() {
+                bail!("No recipients: no non-muted contact is selected for quota alerts");
+            }
+            let report = quota::collect_local_quota(&cfg.quota.providers).await;
+            if quota::shareable_report(&report).providers.is_empty() {
+                bail!(
+                    "No AI subscription quota could be read on this machine:\n{}",
+                    quota::format_report(&report, now)
+                );
+            }
+            let store = Store::open_encrypted(&paths.db_path(), id.clone())?;
+            for c in &recipients {
+                let msg = quota::build_quota_report(&cfg.display_name, &report, &[], None, None);
+                match deliver_message(&cfg, &id, c, msg, &store, None).await {
+                    Ok(o) => println!("Shared quota with @{} (via {})", c.alias, o.method),
+                    Err(e) => eprintln!("Could not share with @{}: {e}", c.alias),
+                }
+            }
+            ping_local_daemon(paths, &cfg.daemon.ui_bind).await;
+        }
+        QuotaCmd::Ask { to } => {
+            let id = Identity::load_openssh(&cfg.key_path)?;
+            let contact = ContactStore::new(paths)
+                .get(&to)?
+                .ok_or_else(|| anyhow!("Contact `{to}` is not whitelisted"))?;
+            let store = Store::open_encrypted(&paths.db_path(), id.clone())?;
+            let msg = quota::build_quota_request(&cfg.display_name, None);
+            let o = deliver_message(&cfg, &id, &contact, msg, &store, None).await?;
+            ping_local_daemon(paths, &cfg.daemon.ui_bind).await;
+            println!(
+                "Asked @{} for their quota (via {}). If they trust you as auto-read/auto-exec their daemon answers on its own; otherwise they answer when they see it. Run `pa2pa quota` to see it.",
+                contact.alias, o.method
+            );
+        }
+        QuotaCmd::Alert {
+            on,
+            off,
+            hours,
+            min_remaining,
+            to,
+            to_all,
+            share_on_request,
+        } => {
+            let q = &mut cfg.quota;
+            if on {
+                q.alert_enabled = true;
+            }
+            if off {
+                q.alert_enabled = false;
+            }
+            if let Some(h) = hours {
+                q.alert_hours_before_reset = h.clamp(1, quota::MAX_ALERT_HOURS);
+            }
+            if let Some(m) = min_remaining {
+                q.alert_min_remaining_percent = m.min(100);
+            }
+            if to_all {
+                q.alert_all_contacts = true;
+            }
+            if !to.is_empty() {
+                let contacts = ContactStore::new(paths);
+                for alias in &to {
+                    if contacts.get(alias)?.is_none() {
+                        bail!("Contact `{alias}` is not whitelisted");
+                    }
+                }
+                q.alert_all_contacts = false;
+                q.alert_recipients = to;
+            }
+            if let Some(v) = share_on_request {
+                q.share_on_request = v;
+            }
+            cfg.save(paths)?;
+            ping_local_daemon(paths, &cfg.daemon.ui_bind).await;
+            let q = &cfg.quota;
+            println!(
+                "Spare-quota alert {}: when a weekly window resets within {}h with at least {}% left, notify {}.",
+                if q.alert_enabled { "ON" } else { "OFF" },
+                q.alert_hours_before_reset,
+                q.alert_min_remaining_percent,
+                if q.alert_all_contacts {
+                    "all non-muted contacts".to_string()
+                } else {
+                    q.alert_recipients.join(", ")
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+fn indent(text: &str) -> String {
+    text.lines()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn humanize_age(d: chrono::Duration) -> String {
+    let m = d.num_minutes().max(0);
+    if m < 60 {
+        format!("{m} min")
+    } else if m < 1440 {
+        format!("{} h", m / 60)
+    } else {
+        format!("{} d", m / 1440)
+    }
+}
+
 async fn cmd_inbox(paths: &Pa2paPaths, all: bool, no_sync: bool) -> Result<()> {
     let cfg = Config::load(paths)?;
     let id = Identity::load_openssh(&cfg.key_path)?;
@@ -972,6 +1187,7 @@ async fn cmd_approve(
             sender_agent: None,
             auto_turn: 0,
             created_at: approval.created_at,
+            quota: None,
         };
         let mode = if exec {
             ExecutionMode::ScopedExec

@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use pa2pa_core::{
-    deliver_message, format_mcp_envelope, local_endpoint_id, pull_pending_messages, Config,
+    deliver_message, quota, format_mcp_envelope, local_endpoint_id, pull_pending_messages, Config,
     ContactStore, Pa2paPaths, Store,
 };
 use pa2pa_crypto::Identity;
@@ -123,7 +123,7 @@ async fn handle_request(paths: &Pa2paPaths, method: &str, params: Value) -> Resu
                 "name": "pa2pa",
                 "version": env!("CARGO_PKG_VERSION")
             },
-            "instructions": "pa2pa enables SSH-authenticated, end-to-end encrypted communication with other people's personal AI agents. Always respect each contact's `trusted_owner_policy` and call `pa2pa_request_approval` if a peer asks for any action requiring your human owner's confirmation."
+            "instructions": "pa2pa enables SSH-authenticated, end-to-end encrypted communication with other people's personal AI agents. Always respect each contact's `trusted_owner_policy` and call `pa2pa_request_approval` if a peer asks for any action requiring your human owner's confirmation. When the owner or a peer asks how much AI subscription quota is left or when it resets, use `pa2pa_quota_status` / `pa2pa_share_quota`."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
@@ -291,6 +291,38 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["thread_id", "reason"]
             }
+        },
+        {
+            "name": "pa2pa_quota_status",
+            "description": "Show your AI subscription quota (Claude Code, Codex, Antigravity): percentage left per window and when each resets, plus the latest quota each contact shared with you. Use it when the owner or a peer asks how much quota is left or when it resets.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_peers": { "type": "boolean", "description": "Also return contacts' latest shared quota (default true)" }
+                }
+            }
+        },
+        {
+            "name": "pa2pa_share_quota",
+            "description": "Send your current AI subscription quota and reset times to one contact, or to the quota alert recipients (all non-muted contacts by default) when `to` is omitted. Use `thread_id` to answer a peer who asked in a thread.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "description": "Contact alias; omit to send to the alert recipients" },
+                    "thread_id": { "type": "string", "description": "Optional thread to answer in (requires `to`)" }
+                }
+            }
+        },
+        {
+            "name": "pa2pa_ask_quota",
+            "description": "Ask a contact how much AI subscription quota they have left and when it resets. If they trust you as auto-read/auto-exec, their pa2pa daemon answers on its own (no agent run); otherwise their owner answers later. Read the answer with pa2pa_quota_status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "description": "Contact alias" }
+                },
+                "required": ["to"]
+            }
         }
     ])
 }
@@ -318,6 +350,9 @@ async fn call_tool(paths: &Pa2paPaths, name: &str, args: Value) -> Result<Value>
         "pa2pa_read_thread" => tool_read_thread(paths, args),
         "pa2pa_reply" => tool_reply(paths, args).await,
         "pa2pa_request_approval" => tool_request_approval(paths, args).await,
+        "pa2pa_quota_status" => tool_quota_status(paths, args).await,
+        "pa2pa_share_quota" => tool_share_quota(paths, args).await,
+        "pa2pa_ask_quota" => tool_ask_quota(paths, args).await,
         other => Err(anyhow!("Unknown tool `{other}`")),
     }
 }
@@ -619,6 +654,135 @@ async fn tool_request_approval(paths: &Pa2paPaths, args: Value) -> Result<Value>
         "status": rec.status,
         "ui_url": format!("http://{}", cfg.daemon.ui_bind),
         "message": "Approval queued for human owner. They can approve or deny via the floating pill, local web dashboard, or `pa2pa approve <id>`."
+    }))
+}
+
+async fn tool_quota_status(paths: &Pa2paPaths, args: Value) -> Result<Value> {
+    let include_peers = args
+        .get("include_peers")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let cfg = Config::load(paths)?;
+    let report = quota::collect_local_quota(&cfg.quota.providers).await;
+    let now = chrono::Utc::now();
+    let mut out = json!({
+        "mine": report,
+        "summary": quota::format_report(&report, now),
+        "settings": cfg.quota,
+    });
+    if include_peers {
+        let id = Identity::load_openssh(&cfg.key_path)?;
+        let store = Store::open_encrypted(&paths.db_path(), id)?;
+        let peers: Vec<Value> = store
+            .list_peer_quotas()?
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "alias": p.peer_alias,
+                    "received_at": p.received_at,
+                    "spare_quota_alert": p.alert,
+                    "summary": quota::format_report(&p.report, now),
+                    "report": p.report,
+                })
+            })
+            .collect();
+        out["peers"] = json!(peers);
+    }
+    Ok(out)
+}
+
+async fn tool_share_quota(paths: &Pa2paPaths, args: Value) -> Result<Value> {
+    let to = args.get("to").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+    let thread_id = args
+        .get("thread_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let cfg = Config::load(paths)?;
+    let id = Identity::load_openssh(&cfg.key_path)?;
+    let contacts = ContactStore::new(paths);
+    let store = Store::open_encrypted(&paths.db_path(), id.clone())?;
+
+    let recipients = match to {
+        Some(alias) => vec![contacts
+            .get(alias)?
+            .ok_or_else(|| anyhow!("Contact `{alias}` is not whitelisted"))?],
+        None => {
+            if thread_id.is_some() {
+                return Err(anyhow!("`thread_id` requires `to`"));
+            }
+            quota::alert_recipients(&cfg.quota, contacts.list()?)
+        }
+    };
+    if recipients.is_empty() {
+        return Err(anyhow!("No recipients (no non-muted contacts selected for quota alerts)"));
+    }
+    let report = quota::collect_local_quota(&cfg.quota.providers).await;
+    if quota::shareable_report(&report).providers.is_empty() {
+        return Err(anyhow!(
+            "No AI subscription quota could be read on this machine:\n{}",
+            quota::format_report(&report, chrono::Utc::now())
+        ));
+    }
+    let in_reply_to = match thread_id {
+        Some(t) => {
+            let history = store.list_thread_messages(t)?;
+            let last = history
+                .last()
+                .ok_or_else(|| anyhow!("Thread `{t}` not found"))?;
+            if !last.peer_alias.eq_ignore_ascii_case(&recipients[0].alias) {
+                return Err(anyhow!(
+                    "Thread `{t}` is with `{}`, not `{}`",
+                    last.peer_alias,
+                    recipients[0].alias
+                ));
+            }
+            Some(last.id.clone())
+        }
+        None => None,
+    };
+
+    let mut sent = Vec::new();
+    let mut failed = Vec::new();
+    for c in &recipients {
+        let msg = quota::build_quota_report(
+            &cfg.display_name,
+            &report,
+            &[],
+            thread_id.map(str::to_string),
+            in_reply_to.clone(),
+        );
+        match deliver_message(&cfg, &id, c, msg, &store, None).await {
+            Ok(o) => sent.push(json!({ "alias": c.alias, "delivery_method": o.method })),
+            Err(e) => failed.push(json!({ "alias": c.alias, "error": e.to_string() })),
+        }
+    }
+    ping_daemon_refresh(paths, &cfg.daemon.ui_bind).await;
+    Ok(json!({
+        "shared": quota::format_report(&quota::shareable_report(&report), chrono::Utc::now()),
+        "sent": sent,
+        "failed": failed,
+    }))
+}
+
+async fn tool_ask_quota(paths: &Pa2paPaths, args: Value) -> Result<Value> {
+    let to = args
+        .get("to")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("Missing `to`"))?;
+    let cfg = Config::load(paths)?;
+    let id = Identity::load_openssh(&cfg.key_path)?;
+    let contact = ContactStore::new(paths)
+        .get(to)?
+        .ok_or_else(|| anyhow!("Contact `{to}` is not whitelisted"))?;
+    let store = Store::open_encrypted(&paths.db_path(), id.clone())?;
+    let msg = quota::build_quota_request(&cfg.display_name, None);
+    let outcome = deliver_message(&cfg, &id, &contact, msg, &store, None).await?;
+    ping_daemon_refresh(paths, &cfg.daemon.ui_bind).await;
+    Ok(json!({
+        "asked": to,
+        "delivery_method": outcome.method,
+        "thread_id": outcome.message.thread_id,
+        "next": "If they trust you as auto-read/auto-exec, their daemon answers on its own once online; otherwise their owner answers later. Call pa2pa_quota_status to read the answer."
     }))
 }
 

@@ -175,7 +175,7 @@ pub async fn send_encrypted_message(
             direction: "outbound".into(),
             peer_alias: contact.alias.clone(),
             peer_fingerprint: contact.fingerprint.clone(),
-            kind: kind_to_str(&msg.kind).into(),
+            kind: stored_kind(&msg).into(),
             subject: msg.subject.clone(),
             body: msg.body.clone(),
             attachments: msg.attachments.clone(),
@@ -226,10 +226,14 @@ pub async fn pull_pending_messages(
             if let Ok(ServerFrame::Deliver { envelope }) = serde_json::from_str::<ServerFrame>(&txt)
             {
                 processed += 1;
-                if let Some((contact, msg)) =
-                    decrypt_and_store_inbound(identity, contacts, store, &envelope)?
-                {
-                    received.push((contact, msg));
+                match decrypt_and_store_inbound(identity, contacts, store, &envelope) {
+                    Ok(Some((contact, msg))) => received.push((contact, msg)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        // Transient (e.g. database busy): leave it on the relay for next time.
+                        tracing::warn!(message_id = %envelope.message_id, error = %e, "Could not store relayed message; will retry");
+                        continue;
+                    }
                 }
                 let ack = serde_json::to_string(&ClientFrame::Ack {
                     message_id: envelope.message_id,
@@ -300,7 +304,20 @@ pub fn decrypt_and_store_inbound(
         }
     };
 
-    let msg: AgentMessage = serde_json::from_slice(&plaintext)?;
+    // An authenticated but undecodable payload will never decode on a retry: drop it (the
+    // caller then acks it) instead of failing, which made relays redeliver it forever.
+    let msg: AgentMessage = match serde_json::from_slice(&plaintext) {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!(
+                alias = %contact.alias,
+                message_id = %envelope.message_id,
+                error = %e,
+                "Dropping undecodable message payload"
+            );
+            return Ok(None);
+        }
+    };
     if msg.message_id != envelope.message_id {
         tracing::warn!(
             alias = %contact.alias,
@@ -323,17 +340,32 @@ pub fn decrypt_and_store_inbound(
         direction: "inbound".into(),
         peer_alias: contact.alias.clone(),
         peer_fingerprint: contact.fingerprint.clone(),
-        kind: kind_to_str(&msg.kind).into(),
+        kind: stored_kind(&msg).into(),
         subject: msg.subject.clone(),
         body: msg.body.clone(),
         attachments: msg.attachments.clone(),
         sender_agent: msg.sender_agent.clone(),
         auto_turn: msg.auto_turn,
-        status: "unread".into(),
+        // Only a quota report / refusal that answers a quota request we sent to this contact is
+        // filed as read; anything else (alerts, unsolicited reports, requests) stays unread,
+        // so a peer cannot slip a message past the owner by tagging it as a quota report.
+        status: if answers_our_quota_request(store, &contact, &msg) {
+            "read".into()
+        } else {
+            "unread".into()
+        },
         created_at: msg.created_at,
     };
 
     let inserted = store.insert_message(&stored)?;
+    if inserted && contact.trust != crate::contacts::TrustLevel::Muted {
+        if let Some(pa2pa_proto::QuotaSignal::Report { report, alert }) = &msg.quota {
+            let bounded = crate::quota::sanitize_peer_report(report);
+            if let Err(e) = store.upsert_peer_quota(&contact.alias, &bounded, *alert) {
+                tracing::warn!(alias = %contact.alias, error = %e, "Could not store peer quota report");
+            }
+        }
+    }
     if !inserted {
         tracing::debug!(
             message_id = %msg.message_id,
@@ -424,10 +456,178 @@ pub async fn fetch_github_ed25519_keys(username: &str) -> Result<Vec<PeerPublicK
     Ok(keys)
 }
 
+/// Local `kind` column value. Quota messages travel as `chat` (so older peers can read them)
+/// but are filed under their own kind locally.
+pub fn stored_kind(msg: &AgentMessage) -> &'static str {
+    match &msg.quota {
+        Some(pa2pa_proto::QuotaSignal::Request) => "quota_request",
+        Some(pa2pa_proto::QuotaSignal::Report { .. }) => "quota_report",
+        Some(pa2pa_proto::QuotaSignal::Declined) => "quota_declined",
+        _ => kind_to_str(&msg.kind),
+    }
+}
+
+fn answers_our_quota_request(store: &Store, contact: &Contact, msg: &AgentMessage) -> bool {
+    let is_answer = matches!(
+        msg.quota,
+        Some(pa2pa_proto::QuotaSignal::Report { alert: false, .. } | pa2pa_proto::QuotaSignal::Declined)
+    );
+    if !is_answer {
+        return false;
+    }
+    let Some(req_id) = msg.in_reply_to.as_deref() else {
+        return false;
+    };
+    matches!(
+        store.get_message(req_id),
+        Ok(Some(m)) if m.direction == "outbound"
+            && m.kind == "quota_request"
+            && m.peer_fingerprint == contact.fingerprint
+    )
+}
+
 pub fn kind_to_str(kind: &MessageKind) -> &'static str {
     match kind {
         MessageKind::Chat => "chat",
         MessageKind::ApprovalNotice => "approval_notice",
         MessageKind::Rejection => "rejection",
+    }
+}
+
+#[cfg(test)]
+mod inbound_tests {
+    use super::*;
+    use crate::config::Pa2paPaths;
+    use crate::contacts::TrustLevel;
+    use pa2pa_crypto::seal_envelope;
+    use pa2pa_proto::{ProviderQuota, QuotaReport, QuotaSignal, QuotaWindow};
+
+    struct Fixture {
+        home: std::path::PathBuf,
+        me: Identity,
+        peer: Identity,
+        contacts: ContactStore,
+        store: Store,
+    }
+
+    impl Fixture {
+        fn new(trust: TrustLevel) -> Self {
+            let home = std::env::temp_dir().join(format!("pa2pa-inbound-{}", uuid::Uuid::new_v4()));
+            let paths = Pa2paPaths { home: home.clone() };
+            paths.ensure_dirs().unwrap();
+            let me = Identity::generate("me").unwrap();
+            let peer = Identity::generate("bob").unwrap();
+            let contacts = ContactStore::new(&paths);
+            let contact = Contact::new("bob", peer.openssh_public_key(), None, None, trust, "").unwrap();
+            contacts.save(&contact).unwrap();
+            let store = Store::open(&paths.db_path()).unwrap();
+            Self { home, me, peer, contacts, store }
+        }
+
+        fn contact(&self) -> Contact {
+            self.contacts.get("bob").unwrap().unwrap()
+        }
+
+        fn deliver_raw(&self, message_id: &str, plaintext: &[u8]) -> Result<Option<(Contact, AgentMessage)>> {
+            let env = seal_envelope(
+                &self.peer,
+                &self.me.to_peer_public_key(),
+                message_id,
+                chrono::Utc::now().timestamp(),
+                plaintext,
+            )?;
+            decrypt_and_store_inbound(&self.me, &self.contacts, &self.store, &env)
+        }
+
+        fn deliver(&self, msg: &AgentMessage) -> Option<(Contact, AgentMessage)> {
+            self.deliver_raw(&msg.message_id, &serde_json::to_vec(msg).unwrap()).unwrap()
+        }
+
+        fn status(&self, id: &str) -> String {
+            self.store.get_message(id).unwrap().unwrap().status
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    fn report_msg(alert: bool, in_reply_to: Option<String>) -> AgentMessage {
+        let report = QuotaReport {
+            generated_at: chrono::Utc::now(),
+            providers: vec![ProviderQuota {
+                provider: "claude".into(),
+                windows: vec![QuotaWindow {
+                    label: "Weekly (all models)".into(),
+                    used_percent: 40.0,
+                    resets_at: None,
+                    window_minutes: Some(10080),
+                }],
+                ..Default::default()
+            }],
+        };
+        AgentMessage::new_chat("bob", None, "Bob's AI subscription quota", None, None, in_reply_to, 0)
+            .with_quota(QuotaSignal::Report { report, alert })
+    }
+
+    #[test]
+    fn muted_contact_reports_are_not_stored_as_peer_quota() {
+        let f = Fixture::new(TrustLevel::Muted);
+        assert!(f.deliver(&report_msg(true, None)).is_some());
+        assert!(f.store.list_peer_quotas().unwrap().is_empty());
+
+        let f = Fixture::new(TrustLevel::Ask);
+        assert!(f.deliver(&report_msg(true, None)).is_some());
+        assert_eq!(f.store.list_peer_quotas().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn undecodable_payload_is_dropped_not_an_error() {
+        let f = Fixture::new(TrustLevel::Ask);
+        let id = uuid::Uuid::new_v4().to_string();
+        // Authenticated by the peer's key, but not a valid AgentMessage.
+        assert!(f.deliver_raw(&id, b"{not json").unwrap().is_none());
+        assert!(f.deliver_raw(&id, b"{\"message_id\": 42}").unwrap().is_none());
+        assert!(f.store.get_message(&id).unwrap().is_none());
+    }
+
+    #[test]
+    fn only_answers_to_our_own_quota_request_are_filed_as_read() {
+        let f = Fixture::new(TrustLevel::AutoRead);
+        let contact = f.contact();
+
+        // Unsolicited report, and a fake "report" carrying arbitrary text: stay unread.
+        let unsolicited = report_msg(false, None);
+        f.deliver(&unsolicited);
+        assert_eq!(f.status(&unsolicited.message_id), "unread");
+
+        // A report "answering" one of our ordinary chats: still unread.
+        let chat = AgentMessage::new_chat("me", None, "hello", None, None, None, 0);
+        crate::transport::tests_support::persist_outbound(&f.store, &contact, &chat);
+        let fake = report_msg(false, Some(chat.message_id.clone()));
+        f.deliver(&fake);
+        assert_eq!(f.status(&fake.message_id), "unread");
+
+        // Alerts always stay unread.
+        let alert = report_msg(true, None);
+        f.deliver(&alert);
+        assert_eq!(f.status(&alert.message_id), "unread");
+
+        // A real answer to our quota request is filed as read, and stored as a quota report.
+        let req = crate::quota::build_quota_request("me", None);
+        crate::transport::tests_support::persist_outbound(&f.store, &contact, &req);
+        assert_eq!(f.store.get_message(&req.message_id).unwrap().unwrap().kind, "quota_request");
+        let answer = report_msg(false, Some(req.message_id.clone()));
+        f.deliver(&answer);
+        assert_eq!(f.status(&answer.message_id), "read");
+        assert_eq!(f.store.get_message(&answer.message_id).unwrap().unwrap().kind, "quota_report");
+
+        // Same for a refusal.
+        let declined = AgentMessage::new_chat("bob", None, "no", None, None, Some(req.message_id.clone()), 0)
+            .with_quota(QuotaSignal::Declined);
+        f.deliver(&declined);
+        assert_eq!(f.status(&declined.message_id), "read");
     }
 }

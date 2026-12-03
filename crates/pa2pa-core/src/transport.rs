@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::contacts::Contact;
 use crate::p2p::{bind_p2p_endpoint, peer_endpoint_id, send_p2p_envelope};
-use crate::relay_client::{kind_to_str, send_sealed_envelope_via_relay};
+use crate::relay_client::{send_sealed_envelope_via_relay, stored_kind};
 use crate::store::{Store, StoredMessage};
 use anyhow::{bail, Result};
 use iroh::Endpoint;
@@ -176,7 +176,7 @@ fn persist_outbound(store: &Store, contact: &Contact, msg: &AgentMessage, status
         direction: "outbound".into(),
         peer_alias: contact.alias.clone(),
         peer_fingerprint: contact.fingerprint.clone(),
-        kind: kind_to_str(&msg.kind).into(),
+        kind: stored_kind(msg).into(),
         subject: msg.subject.clone(),
         body: msg.body.clone(),
         attachments: msg.attachments.clone(),
@@ -187,4 +187,13 @@ fn persist_outbound(store: &Store, contact: &Contact, msg: &AgentMessage, status
     };
     store.insert_message(&stored)?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+
+    pub(crate) fn persist_outbound(store: &Store, contact: &Contact, msg: &AgentMessage) {
+        super::persist_outbound(store, contact, msg, "sent").unwrap();
+    }
 }
