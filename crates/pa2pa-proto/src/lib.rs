@@ -28,7 +28,6 @@ pub enum MessageKind {
     Rejection,
 }
 
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentKind {
@@ -38,7 +37,6 @@ pub enum AttachmentKind {
     Diff,
     Log,
 }
-
 
 /// Encrypted attachment (code snippet, git diff, log excerpt, or small file).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -373,7 +371,12 @@ mod tests {
             assert_eq!(parsed.body, "quota?");
         }
         let null_quota = json.replace("{\"type\":\"request\"}", "null");
-        assert_eq!(serde_json::from_str::<AgentMessage>(&null_quota).unwrap().quota, None);
+        assert_eq!(
+            serde_json::from_str::<AgentMessage>(&null_quota)
+                .unwrap()
+                .quota,
+            None
+        );
 
         let declined = AgentMessage::new_chat("flo", None, "no", None, None, None, 0)
             .with_quota(QuotaSignal::Declined);

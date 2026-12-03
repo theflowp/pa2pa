@@ -85,7 +85,10 @@ pub async fn collect_local_quota(providers: &[String]) -> QuotaReport {
             }
             match from_t3("codex") {
                 Some(q) => Some(q),
-                None => tokio::task::spawn_blocking(probe_codex).await.ok().flatten(),
+                None => tokio::task::spawn_blocking(probe_codex)
+                    .await
+                    .ok()
+                    .flatten(),
             }
         },
         async {
@@ -212,7 +215,9 @@ fn t3_window_label(provider: &str, w: &Value) -> String {
     let raw = w.get("label").and_then(Value::as_str).unwrap_or("Limit");
     let detail = raw.split_once(" · ").map(|(_, d)| d.trim().to_string());
     match provider {
-        "claude" if kind == "weekly" => format!("Weekly ({})", detail.as_deref().unwrap_or("all models")),
+        "claude" if kind == "weekly" => {
+            format!("Weekly ({})", detail.as_deref().unwrap_or("all models"))
+        }
         "claude" if kind == "session" => match detail {
             Some(d) => format!("5-hour session ({d})"),
             None => "5-hour session".into(),
@@ -256,7 +261,11 @@ pub fn parse_t3_usage(provider: &str, v: &Value, now: DateTime<Utc>) -> Option<P
         .pointer("/auth/label")
         .and_then(Value::as_str)
         .map(|l| l.trim_end_matches(" Subscription").trim().to_string())
-        .or_else(|| v.pointer("/auth/type").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            v.pointer("/auth/type")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .filter(|p| !p.is_empty());
     Some(ProviderQuota {
         provider: provider.into(),
@@ -291,7 +300,12 @@ async fn read_claude_credentials() -> Option<Value> {
         let out = tokio::time::timeout(
             Duration::from_secs(5),
             tokio::process::Command::new("/usr/bin/security")
-                .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+                .args([
+                    "find-generic-password",
+                    "-s",
+                    "Claude Code-credentials",
+                    "-w",
+                ])
                 .stdin(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .output(),
@@ -300,7 +314,9 @@ async fn read_claude_credentials() -> Option<Value> {
         if out.is_err() {
             // Do not stack up Keychain access prompts: wait an hour before asking again.
             KEYCHAIN_BACKOFF_UNTIL.store(Utc::now().timestamp() + 3600, Ordering::Relaxed);
-            tracing::warn!("Timed out reading Claude Code credentials from the Keychain; retrying in 1 h");
+            tracing::warn!(
+                "Timed out reading Claude Code credentials from the Keychain; retrying in 1 h"
+            );
         }
         if let Ok(Ok(out)) = out {
             if out.status.success() {
@@ -333,7 +349,10 @@ async fn probe_claude() -> Option<ProviderQuota> {
         .and_then(Value::as_str)
         .map(str::to_string);
     let Some(token) = oauth.get("accessToken").and_then(Value::as_str) else {
-        return Some(provider_error("claude", "Claude Code credentials have no OAuth access token"));
+        return Some(provider_error(
+            "claude",
+            "Claude Code credentials have no OAuth access token",
+        ));
     };
     if let Some(exp_ms) = oauth.get("expiresAt").and_then(Value::as_i64) {
         if exp_ms < Utc::now().timestamp_millis() {
@@ -635,7 +654,10 @@ fn probe_codex() -> Option<ProviderQuota> {
         Ok(String::from_utf8_lossy(&buf).into_owned())
     })();
     let Ok(tail) = tail else {
-        return Some(provider_error("codex", "Could not read the latest Codex session file"));
+        return Some(provider_error(
+            "codex",
+            "Could not read the latest Codex session file",
+        ));
     };
     let now = Utc::now();
     let found = tail
@@ -718,16 +740,26 @@ async fn find_antigravity_servers() -> Vec<(u32, String)> {
 #[cfg(unix)]
 async fn listening_ports(pid: u32) -> Vec<u16> {
     let pid_s = pid.to_string();
-    let Some(out) = run_capture("lsof", &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", &pid_s]).await
+    let Some(out) = run_capture(
+        "lsof",
+        &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", &pid_s],
+    )
+    .await
     else {
         return Vec::new();
     };
     let mut ports: Vec<u16> = out
         .lines()
         .filter_map(|l| {
-            let addr = l.split_whitespace().find(|t| t.contains(':') && !t.starts_with('('))?;
+            let addr = l
+                .split_whitespace()
+                .find(|t| t.contains(':') && !t.starts_with('('))?;
             let (host, port) = addr.rsplit_once(':')?;
-            if !(host.contains("127.0.0.1") || host.contains("localhost") || host == "[::1]" || host == "*") {
+            if !(host.contains("127.0.0.1")
+                || host.contains("localhost")
+                || host == "[::1]"
+                || host == "*")
+            {
                 return None;
             }
             port.parse().ok()
@@ -788,7 +820,10 @@ pub fn parse_antigravity_status(v: &Value, now: DateTime<Utc>) -> ProviderQuota 
                 continue;
             };
             // Protobuf JSON omits zero values: no `remainingFraction` means fully used.
-            let remaining = q.get("remainingFraction").and_then(Value::as_f64).unwrap_or(0.0);
+            let remaining = q
+                .get("remainingFraction")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             let label = m
                 .get("label")
                 .and_then(Value::as_str)
@@ -832,7 +867,8 @@ async fn probe_antigravity() -> Option<ProviderQuota> {
                 Ok(v) => {
                     let pq = parse_antigravity_status(&v, Utc::now());
                     if pq.windows.is_empty() {
-                        last_err = "Antigravity reported no model quota (are you signed in?)".into();
+                        last_err =
+                            "Antigravity reported no model quota (are you signed in?)".into();
                         continue;
                     }
                     return Some(pq);
@@ -967,7 +1003,10 @@ pub fn build_quota_report(
         b.push_str(&format_report(&shared, now));
         b
     } else {
-        format!("{sender_name}'s AI subscription quota:\n{}", format_report(&shared, now))
+        format!(
+            "{sender_name}'s AI subscription quota:\n{}",
+            format_report(&shared, now)
+        )
     };
     let subject = (thread_id.is_none()).then(|| {
         if alert {
@@ -1312,12 +1351,30 @@ mod tests {
         };
         let mut state = AlertState::default();
         // Short window: only ever seen 4h from reset -> no alert.
-        assert!(alert_candidates(&mk("2026-12-03T16:00:00Z"), &cfg, &mut state, ts("2026-12-03T12:00:00Z")).is_empty());
+        assert!(alert_candidates(
+            &mk("2026-12-03T16:00:00Z"),
+            &cfg,
+            &mut state,
+            ts("2026-12-03T12:00:00Z")
+        )
+        .is_empty());
         // Once the same window was seen 3 days away, it is a long window.
         let mut st2 = AlertState::default();
-        assert!(alert_candidates(&mk("2026-12-06T12:00:00Z"), &cfg, &mut st2, ts("2026-12-03T12:00:00Z")).is_empty());
+        assert!(alert_candidates(
+            &mk("2026-12-06T12:00:00Z"),
+            &cfg,
+            &mut st2,
+            ts("2026-12-03T12:00:00Z")
+        )
+        .is_empty());
         assert_eq!(
-            alert_candidates(&mk("2026-12-06T12:00:00Z"), &cfg, &mut st2, ts("2026-12-05T20:00:00Z")).len(),
+            alert_candidates(
+                &mk("2026-12-06T12:00:00Z"),
+                &cfg,
+                &mut st2,
+                ts("2026-12-05T20:00:00Z")
+            )
+            .len(),
             1
         );
     }
@@ -1343,21 +1400,34 @@ mod tests {
                 ..Default::default()
             });
         }
-        let report = QuotaReport { generated_at: Utc::now(), providers };
+        let report = QuotaReport {
+            generated_at: Utc::now(),
+            providers,
+        };
         let clean = sanitize_peer_report(&report);
         assert_eq!(clean.providers.len(), MAX_PEER_PROVIDERS);
         for p in &clean.providers {
             assert!(p.provider.chars().count() <= MAX_PEER_TEXT && !p.provider.contains('\n'));
             assert!(p.plan.as_ref().unwrap().chars().count() <= MAX_PEER_TEXT);
             assert_eq!(p.windows.len(), MAX_PEER_WINDOWS);
-            assert!(p.windows.iter().all(|w| w.used_percent == 100.0 && w.label.len() <= MAX_PEER_TEXT));
+            assert!(p
+                .windows
+                .iter()
+                .all(|w| w.used_percent == 100.0 && w.label.len() <= MAX_PEER_TEXT));
             assert!(p.error.is_none() && p.source.is_none());
         }
 
         let mut mine = report.clone();
-        mine.providers.push(ProviderQuota { provider: "codex".into(), error: Some("not running".into()), ..Default::default() });
+        mine.providers.push(ProviderQuota {
+            provider: "codex".into(),
+            error: Some("not running".into()),
+            ..Default::default()
+        });
         let shared = shareable_report(&mine);
-        assert!(shared.providers.iter().all(|p| p.error.is_none() && p.source.is_none() && !p.windows.is_empty()));
+        assert!(shared
+            .providers
+            .iter()
+            .all(|p| p.error.is_none() && p.source.is_none() && !p.windows.is_empty()));
     }
 
     #[test]
@@ -1380,26 +1450,64 @@ mod tests {
         };
         let cfg = QuotaConfig::default();
         // A snapshot from days ago never alerts...
-        assert!(alert_candidates(&mk("2026-12-05T08:00:00Z"), &cfg, &mut AlertState::default(), now).is_empty());
+        assert!(alert_candidates(
+            &mk("2026-12-05T08:00:00Z"),
+            &cfg,
+            &mut AlertState::default(),
+            now
+        )
+        .is_empty());
         // ...a fresh one does.
-        assert_eq!(alert_candidates(&mk("2026-12-07T13:50:00Z"), &cfg, &mut AlertState::default(), now).len(), 1);
+        assert_eq!(
+            alert_candidates(
+                &mk("2026-12-07T13:50:00Z"),
+                &cfg,
+                &mut AlertState::default(),
+                now
+            )
+            .len(),
+            1
+        );
         // A horizon set above a week is capped, so weekly windows still alert.
-        let wide = QuotaConfig { alert_hours_before_reset: 500, ..QuotaConfig::default() };
-        assert_eq!(alert_candidates(&mk("2026-12-07T13:50:00Z"), &wide, &mut AlertState::default(), now).len(), 1);
+        let wide = QuotaConfig {
+            alert_hours_before_reset: 500,
+            ..QuotaConfig::default()
+        };
+        assert_eq!(
+            alert_candidates(
+                &mk("2026-12-07T13:50:00Z"),
+                &wide,
+                &mut AlertState::default(),
+                now
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]
     fn recipients_respect_selection_and_mute() {
         // Throwaway public key generated for this test only.
-        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbN8UFPPei0USMWp3Oy7HG6ihMldk/ZyjsUirECA5xY";
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbN8UFPPei0USMWp3Oy7HG6ihMldk/ZyjsUirECA5xY";
         let mk = |a: &str, t: TrustLevel| Contact::new(a, key, None, None, t, "").unwrap();
-        let all = vec![mk("alice", TrustLevel::Ask), mk("bob", TrustLevel::AutoRead), mk("eve", TrustLevel::Muted)];
+        let all = vec![
+            mk("alice", TrustLevel::Ask),
+            mk("bob", TrustLevel::AutoRead),
+            mk("eve", TrustLevel::Muted),
+        ];
         let mut cfg = QuotaConfig::default();
-        let names: Vec<_> = alert_recipients(&cfg, all.clone()).into_iter().map(|c| c.alias).collect();
+        let names: Vec<_> = alert_recipients(&cfg, all.clone())
+            .into_iter()
+            .map(|c| c.alias)
+            .collect();
         assert_eq!(names, vec!["alice", "bob"]);
         cfg.alert_all_contacts = false;
         cfg.alert_recipients = vec!["bob".into(), "eve".into()];
-        let names: Vec<_> = alert_recipients(&cfg, all).into_iter().map(|c| c.alias).collect();
+        let names: Vec<_> = alert_recipients(&cfg, all)
+            .into_iter()
+            .map(|c| c.alias)
+            .collect();
         assert_eq!(names, vec!["bob"]);
     }
 }

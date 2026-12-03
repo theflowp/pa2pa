@@ -204,7 +204,11 @@ impl Store {
         stored.map(|s| self.dec(s))
     }
 
-    fn decrypt_message(&self, mut msg: StoredMessage, raw_attachments: Option<String>) -> StoredMessage {
+    fn decrypt_message(
+        &self,
+        mut msg: StoredMessage,
+        raw_attachments: Option<String>,
+    ) -> StoredMessage {
         msg.subject = self.dec_opt(msg.subject);
         msg.body = self.dec(msg.body);
         if let Some(raw_att) = raw_attachments {
@@ -529,7 +533,16 @@ impl Store {
         })?;
         let mut out = Vec::new();
         for r in rows {
-            let (message_id, peer_alias, peer_fingerprint, env_str, attempts, last_error, c_str, n_str) = r?;
+            let (
+                message_id,
+                peer_alias,
+                peer_fingerprint,
+                env_str,
+                attempts,
+                last_error,
+                c_str,
+                n_str,
+            ) = r?;
             if let Ok(envelope) = serde_json::from_str::<EncryptedEnvelope>(&env_str) {
                 let created_at = DateTime::parse_from_rfc3339(&c_str)
                     .map(|d| d.with_timezone(&Utc))
@@ -565,7 +578,10 @@ impl Store {
 
     pub fn remove_outbox(&self, message_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute("DELETE FROM outbox WHERE message_id = ?1", params![message_id])?;
+        conn.execute(
+            "DELETE FROM outbox WHERE message_id = ?1",
+            params![message_id],
+        )?;
         Ok(())
     }
 
@@ -575,9 +591,14 @@ impl Store {
         Ok(conn.execute("DELETE FROM outbox WHERE created_at < ?1", params![cutoff])?)
     }
 
-/// Store a contact's quota report unless a newer one (by the peer's `generated_at`) is
+    /// Store a contact's quota report unless a newer one (by the peer's `generated_at`) is
     /// already stored, e.g. when a queued outbox message arrives late. Returns whether stored.
-    pub fn upsert_peer_quota(&self, peer_alias: &str, report: &QuotaReport, alert: bool) -> Result<bool> {
+    pub fn upsert_peer_quota(
+        &self,
+        peer_alias: &str,
+        report: &QuotaReport,
+        alert: bool,
+    ) -> Result<bool> {
         let enc = self.enc(&serde_json::to_string(report)?)?;
         let existing: Option<String> = {
             let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -642,7 +663,8 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        let pending_outbox: i64 = conn.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0))?;
+        let pending_outbox: i64 =
+            conn.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0))?;
         Ok(InboxCounts {
             unread_messages,
             pending_approvals,
@@ -712,7 +734,9 @@ mod peer_quota_tests {
 
     fn report(at: &str, used: f64) -> QuotaReport {
         QuotaReport {
-            generated_at: DateTime::parse_from_rfc3339(at).unwrap().with_timezone(&Utc),
+            generated_at: DateTime::parse_from_rfc3339(at)
+                .unwrap()
+                .with_timezone(&Utc),
             providers: vec![ProviderQuota {
                 provider: "claude".into(),
                 windows: vec![QuotaWindow {
@@ -730,10 +754,16 @@ mod peer_quota_tests {
     fn late_reports_do_not_overwrite_newer_ones() {
         let path = std::env::temp_dir().join(format!("pa2pa-test-{}.db", Uuid::new_v4()));
         let store = Store::open(&path).unwrap();
-        assert!(store.upsert_peer_quota("bob", &report("2026-12-03T10:00:00Z", 10.0), false).unwrap());
-        assert!(store.upsert_peer_quota("bob", &report("2026-12-03T12:00:00Z", 20.0), true).unwrap());
+        assert!(store
+            .upsert_peer_quota("bob", &report("2026-12-03T10:00:00Z", 10.0), false)
+            .unwrap());
+        assert!(store
+            .upsert_peer_quota("bob", &report("2026-12-03T12:00:00Z", 20.0), true)
+            .unwrap());
         // Delayed delivery of an older snapshot is ignored.
-        assert!(!store.upsert_peer_quota("bob", &report("2026-12-03T11:00:00Z", 99.0), false).unwrap());
+        assert!(!store
+            .upsert_peer_quota("bob", &report("2026-12-03T11:00:00Z", 99.0), false)
+            .unwrap());
         let rows = store.list_peer_quotas().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].report.providers[0].windows[0].used_percent, 20.0);

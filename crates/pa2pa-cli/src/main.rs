@@ -410,7 +410,9 @@ async fn main() -> Result<()> {
             open: open_browser,
         } => {
             let cfg = Config::load(&paths)?;
-            let bind = ui_bind.clone().unwrap_or_else(|| cfg.daemon.ui_bind.clone());
+            let bind = ui_bind
+                .clone()
+                .unwrap_or_else(|| cfg.daemon.ui_bind.clone());
             let base_url = format!("http://{bind}");
 
             if pill {
@@ -517,7 +519,10 @@ fn cmd_init(
             );
         }
         let id = Identity::load_openssh(&default_ssh)?;
-        println!("Reusing existing SSH Ed25519 key: {}", default_ssh.display());
+        println!(
+            "Reusing existing SSH Ed25519 key: {}",
+            default_ssh.display()
+        );
         (default_ssh, id)
     } else {
         used_dedicated_key = true;
@@ -555,7 +560,10 @@ fn cmd_init(
     }
     .encode()?;
 
-    println!("Initialized pa2pa for `{}` ({})", cfg.name, cfg.display_name);
+    println!(
+        "Initialized pa2pa for `{}` ({})",
+        cfg.name, cfg.display_name
+    );
     println!("  Home        : {}", paths.home.display());
     println!("  SSH key     : {}", key_path.display());
     println!("  Fingerprint : {}", identity.fingerprint());
@@ -640,33 +648,32 @@ async fn cmd_contact(paths: &Pa2paPaths, action: ContactCmd) -> Result<()> {
             prompt,
             runner,
         } => {
-            let (final_alias, final_display, final_key, final_relay) =
-                if let Some(uri) = invite {
-                    let inv = InvitePayload::decode(&uri)?;
-                    (
-                        alias.unwrap_or(inv.name),
-                        display_name.or(inv.display_name),
-                        inv.ssh_key,
-                        relay.or(inv.relay),
-                    )
-                } else if let Some(gh) = github {
-                    let keys = fetch_github_ed25519_keys(&gh).await?;
-                    println!(
-                        "Fetched {} ssh-ed25519 key(s) from GitHub for @{gh} (using first).",
-                        keys.len()
-                    );
-                    (
-                        alias.unwrap_or_else(|| gh.clone()),
-                        display_name.or_else(|| Some(format!("@{gh}"))),
-                        keys[0].openssh_public_key().to_string(),
-                        relay,
-                    )
-                } else {
-                    let a = alias.ok_or_else(|| anyhow!("Provide <alias>"))?;
-                    let k = ssh_key
-                        .ok_or_else(|| anyhow!("Provide --invite, --github, or --ssh-key"))?;
-                    (a, display_name, k, relay)
-                };
+            let (final_alias, final_display, final_key, final_relay) = if let Some(uri) = invite {
+                let inv = InvitePayload::decode(&uri)?;
+                (
+                    alias.unwrap_or(inv.name),
+                    display_name.or(inv.display_name),
+                    inv.ssh_key,
+                    relay.or(inv.relay),
+                )
+            } else if let Some(gh) = github {
+                let keys = fetch_github_ed25519_keys(&gh).await?;
+                println!(
+                    "Fetched {} ssh-ed25519 key(s) from GitHub for @{gh} (using first).",
+                    keys.len()
+                );
+                (
+                    alias.unwrap_or_else(|| gh.clone()),
+                    display_name.or_else(|| Some(format!("@{gh}"))),
+                    keys[0].openssh_public_key().to_string(),
+                    relay,
+                )
+            } else {
+                let a = alias.ok_or_else(|| anyhow!("Provide <alias>"))?;
+                let k =
+                    ssh_key.ok_or_else(|| anyhow!("Provide --invite, --github, or --ssh-key"))?;
+                (a, display_name, k, relay)
+            };
 
             let mut contact = Contact::new(
                 final_alias,
@@ -854,7 +861,10 @@ async fn cmd_quota(paths: &Pa2paPaths, action: QuotaCmd) -> Result<()> {
                 );
                 return Ok(());
             }
-            println!("Your AI quota\n{}", indent(&quota::format_report(&report, now)));
+            println!(
+                "Your AI quota\n{}",
+                indent(&quota::format_report(&report, now))
+            );
             for p in &peers {
                 println!(
                     "\n@{} (shared {} ago{})\n{}",
@@ -1228,12 +1238,7 @@ async fn cmd_approve(
     Ok(())
 }
 
-async fn cmd_deny(
-    paths: &Pa2paPaths,
-    id: &str,
-    note: Option<String>,
-    notify: bool,
-) -> Result<()> {
+async fn cmd_deny(paths: &Pa2paPaths, id: &str, note: Option<String>, notify: bool) -> Result<()> {
     let cfg = Config::load(paths)?;
     let identity = Identity::load_openssh(&cfg.key_path)?;
     let store = Store::open_encrypted(&paths.db_path(), identity.clone())?;
@@ -1331,7 +1336,10 @@ async fn cmd_doctor(paths: &Pa2paPaths) -> Result<()> {
                     println!("  [OK] Local daemon   : reachable at {daemon_url}");
                 }
                 Ok(r) => {
-                    println!("  [WARN] Local daemon : HTTP {} at {daemon_url}", r.status());
+                    println!(
+                        "  [WARN] Local daemon : HTTP {} at {daemon_url}",
+                        r.status()
+                    );
                 }
                 Err(_) => {
                     println!(

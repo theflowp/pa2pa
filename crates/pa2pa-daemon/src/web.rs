@@ -107,7 +107,11 @@ async fn security_middleware(
     next: Next,
 ) -> Response {
     // 1. Block DNS rebinding via Host header check
-    if let Some(host) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()) {
+    if let Some(host) = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+    {
         if !is_loopback_host(host) {
             return (
                 StatusCode::FORBIDDEN,
@@ -328,7 +332,9 @@ async fn create_contact(
     {
         match InvitePayload::decode(uri) {
             Ok(inv) => (
-                body.alias.filter(|s| !s.trim().is_empty()).unwrap_or(inv.name),
+                body.alias
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(inv.name),
                 body.display_name.or(inv.display_name),
                 inv.ssh_key,
                 body.relay.or(inv.relay),
@@ -365,11 +371,11 @@ async fn create_contact(
         (alias, body.display_name, ssh_key, body.relay)
     };
 
-    let mut contact = match Contact::new(alias, ssh_key, display_name, relay, body.trust, body.prompt)
-    {
-        Ok(c) => c,
-        Err(e) => return api_err(StatusCode::BAD_REQUEST, e.to_string()),
-    };
+    let mut contact =
+        match Contact::new(alias, ssh_key, display_name, relay, body.trust, body.prompt) {
+            Ok(c) => c,
+            Err(e) => return api_err(StatusCode::BAD_REQUEST, e.to_string()),
+        };
     contact.allowed_paths = body.allowed_paths;
     if let Some(req) = body.require_approval_for {
         contact.require_approval_for = req;
@@ -410,7 +416,12 @@ async fn update_contact(
     let cs = ContactStore::new(&state.paths);
     let mut contact = match cs.get(&alias) {
         Ok(Some(c)) => c,
-        Ok(None) => return api_err(StatusCode::NOT_FOUND, format!("Contact `{alias}` not found")),
+        Ok(None) => {
+            return api_err(
+                StatusCode::NOT_FOUND,
+                format!("Contact `{alias}` not found"),
+            )
+        }
         Err(e) => return api_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
 
@@ -466,7 +477,10 @@ async fn delete_contact(
             state.emit(DaemonEvent::refresh("contact_deleted"));
             (StatusCode::OK, Json(json!({ "deleted": true })))
         }
-        Ok(false) => api_err(StatusCode::NOT_FOUND, format!("Contact `{alias}` not found")),
+        Ok(false) => api_err(
+            StatusCode::NOT_FOUND,
+            format!("Contact `{alias}` not found"),
+        ),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -523,7 +537,12 @@ async fn send_message(
     };
     let contact = match ContactStore::new(&state.paths).get(&body.to) {
         Ok(Some(c)) => c,
-        Ok(None) => return api_err(StatusCode::NOT_FOUND, format!("Contact `{}` not found", body.to)),
+        Ok(None) => {
+            return api_err(
+                StatusCode::NOT_FOUND,
+                format!("Contact `{}` not found", body.to),
+            )
+        }
         Err(e) => return api_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
     let store = match Store::open_encrypted(&state.paths.db_path(), id.clone()) {
@@ -662,12 +681,7 @@ async fn approve_request(
         .await
         {
             Ok(out) => out,
-            Err(e) => {
-                return api_err(
-                    StatusCode::BAD_GATEWAY,
-                    format!("Agent runner failed: {e}"),
-                )
-            }
+            Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Agent runner failed: {e}")),
         }
     } else {
         body.reply
@@ -691,11 +705,16 @@ async fn approve_request(
     );
 
     let warm_ep = state.p2p_endpoint.read().await.clone();
-    let outcome = match deliver_message(&cfg, &identity, &contact, msg, &store, warm_ep.as_ref()).await
-    {
-        Ok(o) => o,
-        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Failed to send reply: {e}")),
-    };
+    let outcome =
+        match deliver_message(&cfg, &identity, &contact, msg, &store, warm_ep.as_ref()).await {
+            Ok(o) => o,
+            Err(e) => {
+                return api_err(
+                    StatusCode::BAD_GATEWAY,
+                    format!("Failed to send reply: {e}"),
+                )
+            }
+        };
 
     let _ = store.decide_approval(&id, "approved", body.note.as_deref());
     let _ = store.update_message_status(&approval.message_id, "replied");
@@ -755,7 +774,8 @@ async fn deny_request(
                 );
                 msg.kind = MessageKind::Rejection;
                 let warm_ep = state.p2p_endpoint.read().await.clone();
-                let _ = deliver_message(&cfg, &identity, &contact, msg, &store, warm_ep.as_ref()).await;
+                let _ =
+                    deliver_message(&cfg, &identity, &contact, msg, &store, warm_ep.as_ref()).await;
                 state.outbox_notify.notify_one();
             }
         }
@@ -896,7 +916,11 @@ async fn update_quota_settings(
         q.alert_all_contacts = v;
     }
     if let Some(v) = body.alert_recipients {
-        q.alert_recipients = v.into_iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+        q.alert_recipients = v
+            .into_iter()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .collect();
     }
     if let Some(v) = body.providers {
         let known = pa2pa_core::quota::KNOWN_PROVIDERS;
@@ -953,7 +977,9 @@ async fn request_peer_quota(
             state.emit(DaemonEvent::refresh("quota_requested"));
             (
                 StatusCode::OK,
-                Json(json!({ "sent": true, "delivery_method": res.method, "thread_id": res.message.thread_id })),
+                Json(
+                    json!({ "sent": true, "delivery_method": res.method, "thread_id": res.message.thread_id }),
+                ),
             )
         }
         Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
@@ -980,7 +1006,12 @@ async fn share_quota(
     let recipients: Vec<Contact> = match body.to.filter(|t| !t.trim().is_empty()) {
         Some(alias) => match cs.get(&alias) {
             Ok(Some(c)) => vec![c],
-            Ok(None) => return api_err(StatusCode::NOT_FOUND, format!("Contact `{alias}` not found")),
+            Ok(None) => {
+                return api_err(
+                    StatusCode::NOT_FOUND,
+                    format!("Contact `{alias}` not found"),
+                )
+            }
             Err(e) => return api_err(StatusCode::BAD_REQUEST, e.to_string()),
         },
         None => pa2pa_core::quota::alert_recipients(&cfg.quota, cs.list().unwrap_or_default()),
@@ -989,7 +1020,10 @@ async fn share_quota(
         return api_err(StatusCode::BAD_REQUEST, "No recipients selected".into());
     }
     let report = state.local_quota(&cfg, true).await;
-    if pa2pa_core::quota::shareable_report(&report).providers.is_empty() {
+    if pa2pa_core::quota::shareable_report(&report)
+        .providers
+        .is_empty()
+    {
         return api_err(
             StatusCode::CONFLICT,
             "No AI subscription quota could be read on this machine".into(),
@@ -998,14 +1032,18 @@ async fn share_quota(
     let mut sent = Vec::new();
     let mut failed = Vec::new();
     for c in &recipients {
-        let msg = pa2pa_core::quota::build_quota_report(&cfg.display_name, &report, &[], None, None);
+        let msg =
+            pa2pa_core::quota::build_quota_report(&cfg.display_name, &report, &[], None, None);
         match crate::quota::send_quota_message(&state, &cfg, &id, &store, c, msg).await {
             Ok(_) => sent.push(c.alias.clone()),
             Err(e) => failed.push(json!({ "alias": c.alias, "error": e.to_string() })),
         }
     }
     state.emit(DaemonEvent::refresh("quota_shared"));
-    (StatusCode::OK, Json(json!({ "sent_to": sent, "failed": failed })))
+    (
+        StatusCode::OK,
+        Json(json!({ "sent_to": sent, "failed": failed })),
+    )
 }
 
 fn api_err(status: StatusCode, msg: String) -> (StatusCode, Json<Value>) {

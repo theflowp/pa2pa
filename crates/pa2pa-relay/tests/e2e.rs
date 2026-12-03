@@ -79,7 +79,15 @@ async fn e2e_offline_store_and_forward_and_allowlist_rejection() {
     assert!(initial.is_empty());
 
     // 4. Eve (NOT whitelisted) tries to send to Flo -> rejected at relay edge!
-    let eve_msg = AgentMessage::new_chat("eve", Some("rogue".into()), "Sneaky prompt injection", None, None, None, 0);
+    let eve_msg = AgentMessage::new_chat(
+        "eve",
+        Some("rogue".into()),
+        "Sneaky prompt injection",
+        None,
+        None,
+        None,
+        0,
+    );
     let eve_res = send_encrypted_message(&relay_url, &eve_id, &flo_contact, eve_msg, None).await;
     assert!(
         eve_res.is_err(),
@@ -136,12 +144,17 @@ async fn e2e_offline_store_and_forward_and_allowlist_rejection() {
         &serde_json::to_vec(&replay_msg).unwrap(),
     )
     .unwrap();
-    let first = pa2pa_core::decrypt_and_store_inbound(&flo_id, &flo_contacts, &flo_store, &replay_env)
-        .unwrap();
+    let first =
+        pa2pa_core::decrypt_and_store_inbound(&flo_id, &flo_contacts, &flo_store, &replay_env)
+            .unwrap();
     assert!(first.is_some());
-    let second = pa2pa_core::decrypt_and_store_inbound(&flo_id, &flo_contacts, &flo_store, &replay_env)
-        .unwrap();
-    assert!(second.is_none(), "Replayed envelope must not be processed twice");
+    let second =
+        pa2pa_core::decrypt_and_store_inbound(&flo_id, &flo_contacts, &flo_store, &replay_env)
+            .unwrap();
+    assert!(
+        second.is_none(),
+        "Replayed envelope must not be processed twice"
+    );
 
     handle.abort();
     let _ = fs::remove_dir_all(base);

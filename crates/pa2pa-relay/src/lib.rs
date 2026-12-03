@@ -366,7 +366,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                         &mut ws_tx,
                         &ServerFrame::Error {
                             code: "allowlist_too_large".into(),
-                            message: format!("Allowlist exceeds max of {MAX_ALLOWLIST_ENTRIES} entries"),
+                            message: format!(
+                                "Allowlist exceeds max of {MAX_ALLOWLIST_ENTRIES} entries"
+                            ),
                         },
                     )
                     .await;
@@ -419,7 +421,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                 &mut ws_tx,
                 &ServerFrame::Error {
                     code: "too_many_sessions".into(),
-                    message: format!("Exceeded max {MAX_SESSIONS_PER_IDENTITY} concurrent sessions"),
+                    message: format!(
+                        "Exceeded max {MAX_SESSIONS_PER_IDENTITY} concurrent sessions"
+                    ),
                 },
             )
             .await;
@@ -433,7 +437,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
         pending_count,
     });
     for env in pending {
-        if tx.send(ServerFrame::Deliver { envelope: env }).await.is_err() {
+        if tx
+            .send(ServerFrame::Deliver { envelope: env })
+            .await
+            .is_err()
+        {
             break;
         }
     }
@@ -475,7 +483,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                             if list.len() > MAX_ALLOWLIST_ENTRIES {
                                 let _ = tx.try_send(ServerFrame::Error {
                                     code: "allowlist_too_large".into(),
-                                    message: format!("Allowlist exceeds max of {MAX_ALLOWLIST_ENTRIES} entries"),
+                                    message: format!(
+                                        "Allowlist exceeds max of {MAX_ALLOWLIST_ENTRIES} entries"
+                                    ),
                                 });
                                 continue;
                             }
@@ -494,7 +504,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<RelayState>) {
                                 if clients.contains_key(&fp)
                                     && state
                                         .store
-                                        .is_sender_allowed(&fp, &fingerprint, state.config.strict_allowlist)
+                                        .is_sender_allowed(
+                                            &fp,
+                                            &fingerprint,
+                                            state.config.strict_allowlist,
+                                        )
                                         .unwrap_or(false)
                                 {
                                     found.push(fp);

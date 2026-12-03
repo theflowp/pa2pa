@@ -383,7 +383,9 @@ pub async fn authenticate_ws<S>(
     allowed_senders: Option<Vec<String>>,
 ) -> Result<usize>
 where
-    S: SinkExt<WsMessage> + StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    S: SinkExt<WsMessage>
+        + StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>>
+        + Unpin,
     <S as futures_util::Sink<WsMessage>>::Error: std::error::Error + Send + Sync + 'static,
 {
     let nonce = loop {
@@ -470,7 +472,10 @@ pub fn stored_kind(msg: &AgentMessage) -> &'static str {
 fn answers_our_quota_request(store: &Store, contact: &Contact, msg: &AgentMessage) -> bool {
     let is_answer = matches!(
         msg.quota,
-        Some(pa2pa_proto::QuotaSignal::Report { alert: false, .. } | pa2pa_proto::QuotaSignal::Declined)
+        Some(
+            pa2pa_proto::QuotaSignal::Report { alert: false, .. }
+                | pa2pa_proto::QuotaSignal::Declined
+        )
     );
     if !is_answer {
         return false;
@@ -518,17 +523,28 @@ mod inbound_tests {
             let me = Identity::generate("me").unwrap();
             let peer = Identity::generate("bob").unwrap();
             let contacts = ContactStore::new(&paths);
-            let contact = Contact::new("bob", peer.openssh_public_key(), None, None, trust, "").unwrap();
+            let contact =
+                Contact::new("bob", peer.openssh_public_key(), None, None, trust, "").unwrap();
             contacts.save(&contact).unwrap();
             let store = Store::open(&paths.db_path()).unwrap();
-            Self { home, me, peer, contacts, store }
+            Self {
+                home,
+                me,
+                peer,
+                contacts,
+                store,
+            }
         }
 
         fn contact(&self) -> Contact {
             self.contacts.get("bob").unwrap().unwrap()
         }
 
-        fn deliver_raw(&self, message_id: &str, plaintext: &[u8]) -> Result<Option<(Contact, AgentMessage)>> {
+        fn deliver_raw(
+            &self,
+            message_id: &str,
+            plaintext: &[u8],
+        ) -> Result<Option<(Contact, AgentMessage)>> {
             let env = seal_envelope(
                 &self.peer,
                 &self.me.to_peer_public_key(),
@@ -540,7 +556,8 @@ mod inbound_tests {
         }
 
         fn deliver(&self, msg: &AgentMessage) -> Option<(Contact, AgentMessage)> {
-            self.deliver_raw(&msg.message_id, &serde_json::to_vec(msg).unwrap()).unwrap()
+            self.deliver_raw(&msg.message_id, &serde_json::to_vec(msg).unwrap())
+                .unwrap()
         }
 
         fn status(&self, id: &str) -> String {
@@ -568,8 +585,16 @@ mod inbound_tests {
                 ..Default::default()
             }],
         };
-        AgentMessage::new_chat("bob", None, "Bob's AI subscription quota", None, None, in_reply_to, 0)
-            .with_quota(QuotaSignal::Report { report, alert })
+        AgentMessage::new_chat(
+            "bob",
+            None,
+            "Bob's AI subscription quota",
+            None,
+            None,
+            in_reply_to,
+            0,
+        )
+        .with_quota(QuotaSignal::Report { report, alert })
     }
 
     #[test]
@@ -589,7 +614,10 @@ mod inbound_tests {
         let id = uuid::Uuid::new_v4().to_string();
         // Authenticated by the peer's key, but not a valid AgentMessage.
         assert!(f.deliver_raw(&id, b"{not json").unwrap().is_none());
-        assert!(f.deliver_raw(&id, b"{\"message_id\": 42}").unwrap().is_none());
+        assert!(f
+            .deliver_raw(&id, b"{\"message_id\": 42}")
+            .unwrap()
+            .is_none());
         assert!(f.store.get_message(&id).unwrap().is_none());
     }
 
@@ -618,15 +646,33 @@ mod inbound_tests {
         // A real answer to our quota request is filed as read, and stored as a quota report.
         let req = crate::quota::build_quota_request("me", None);
         crate::transport::tests_support::persist_outbound(&f.store, &contact, &req);
-        assert_eq!(f.store.get_message(&req.message_id).unwrap().unwrap().kind, "quota_request");
+        assert_eq!(
+            f.store.get_message(&req.message_id).unwrap().unwrap().kind,
+            "quota_request"
+        );
         let answer = report_msg(false, Some(req.message_id.clone()));
         f.deliver(&answer);
         assert_eq!(f.status(&answer.message_id), "read");
-        assert_eq!(f.store.get_message(&answer.message_id).unwrap().unwrap().kind, "quota_report");
+        assert_eq!(
+            f.store
+                .get_message(&answer.message_id)
+                .unwrap()
+                .unwrap()
+                .kind,
+            "quota_report"
+        );
 
         // Same for a refusal.
-        let declined = AgentMessage::new_chat("bob", None, "no", None, None, Some(req.message_id.clone()), 0)
-            .with_quota(QuotaSignal::Declined);
+        let declined = AgentMessage::new_chat(
+            "bob",
+            None,
+            "no",
+            None,
+            None,
+            Some(req.message_id.clone()),
+            0,
+        )
+        .with_quota(QuotaSignal::Declined);
         f.deliver(&declined);
         assert_eq!(f.status(&declined.message_id), "read");
     }
